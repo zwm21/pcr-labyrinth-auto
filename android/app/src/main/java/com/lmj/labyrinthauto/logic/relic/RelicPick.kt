@@ -32,6 +32,8 @@ class RelicPick(
      * 也是新引擎 [RelicOrder] 的对拍基准，**不要删**。
      */
     rules: RelicRules? = null,
+    /** 仅三选一的前置星级优先级；null = 保持官方/旧规则原有排序。 */
+    private val choiceStarRank: ((Int) -> Int)? = null,
 ) {
 
     /** 非 null ⇒ 排序走多级表引擎；null ⇒ 走旧写死规则 */
@@ -462,9 +464,13 @@ class RelicPick(
         return (if (i >= 0) i.toDouble() else 99.0) to sub
     }
 
+    /** 三选一前置星级只取普通遗物 id；特殊/未知遗物保持原引擎垫底。 */
+    private fun choiceRank(c: JSONObject): Int =
+        choiceStarRank?.invoke(RelicOrder.parseCell(c.opt("rewardId"))?.star ?: 0) ?: 0
+
     /**
-     * ★**三选一排序**（2026-10-22 抽出）：**星级降序 → [rankSameStar] → choiceNum 升序**。
-     * 三张卡可能不同星级，所以星级仍参与；同级部分由 [sortSameStar] 的同一把尺决定。
+     * ★**三选一排序**：可选 [choiceStarRank] → 官方/旧规则 → choiceNum 升序。
+     * 三张卡可能不同星级；未配置前置星级时保持原有官方/旧规则行为。
      * @return `(原索引, 卡)` 从优到劣
      */
     fun sortChoices(cards: List<JSONObject>, ctx: Ctx): List<Pair<Int, JSONObject>> {
@@ -472,10 +478,11 @@ class RelicPick(
             Py.num(c, "choiceNum")?.takeIf { it != 0.0 } ?: (i + 1).toDouble()
 
         if (order != null) {
-            // 星级在档位里（星级优先区先比★，其它区先比位置），不再单独提一个 -rarity 项
+            // 前置星级只作用于三选一；同星仍完全委托官方规则。
             return cards.withIndex()
                 .sortedWith(Comparator { x, y ->
-                    var c = order.compare(
+                    var c = choiceRank(x.value).compareTo(choiceRank(y.value))
+                    if (c == 0) c = order.compare(
                         order.rankOf(x.value.opt("rewardId"), ctx),
                         order.rankOf(y.value.opt("rewardId"), ctx),
                     )
@@ -489,9 +496,10 @@ class RelicPick(
             val rid = c.opt("rewardId")
             val info = tables.rk(rid)
             val cnRaw = cnRaw(i, c)
-            if (info == null) return listOf(1.0, 0.0, 99.0, 99.0, cnRaw)   // 无数据 → 排最后
+            val rank = choiceRank(c).toDouble()
+            if (info == null) return listOf(rank, 1.0, 0.0, 99.0, 99.0, cnRaw)   // 无数据 → 排最后
             val (big, sub) = rankKey(c, ctx)                              // ★同级遗物序（同一入口）
-            return listOf(0.0, -(Py.num(info, "rarity") ?: 0.0), big, sub, cnRaw)
+            return listOf(rank, 0.0, -(Py.num(info, "rarity") ?: 0.0), big, sub, cnRaw)
         }
         return cards.withIndex()
             .sortedWith(Comparator { a, b -> cmp(key(a.index, a.value), key(b.index, b.value)) })
@@ -499,7 +507,7 @@ class RelicPick(
     }
 
     /**
-     * PC 版 `pick_card`(5559)：按 **星级降序 → 大类序 → 小类序 → choiceNum 升序** 选一张，返回索引。
+     * PC 版 `pick_card`(5559)：按可选前置星级 → 官方/旧规则 → choiceNum 升序选一张，返回索引。
      * 无该遗物数据时排最后；若全无数据，则等价于取第一张卡。
      */
     fun pickCard(cards: List<JSONObject>, ctx: Ctx): Int {

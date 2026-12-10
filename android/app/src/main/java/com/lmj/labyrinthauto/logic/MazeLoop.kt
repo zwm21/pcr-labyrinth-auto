@@ -14,6 +14,7 @@ import com.lmj.labyrinthauto.reroll.RerollState
 import com.lmj.labyrinthauto.reroll.RerollSettings
 import com.lmj.labyrinthauto.logic.party.PartyPlan
 import com.lmj.labyrinthauto.logic.relic.RelicPick
+import com.lmj.labyrinthauto.logic.relic.RelicStarRank
 import com.lmj.labyrinthauto.logic.shop.ShopPlan
 import com.lmj.labyrinthauto.logic.shop.ShopSampleLog
 import com.lmj.labyrinthauto.logic.team.Rules
@@ -509,7 +510,7 @@ object MazeLoop {
             relicRules = relicRules,
         )
         // 遗物三选一决策层（PC RelicPick）
-        relicPick = RelicPick(GameData.relicTables(ctx), relicRules)
+        relicPick = RelicPick(GameData.relicTables(ctx), relicRules, RelicStarRank::rank)
         // 编队决策层要用：关卡判定表（boss/ex）+ 加速遗物技能值口径（PC: party_ctx_cached / _ex_resolve）
         PartyPlan.loadTables(ctx)
         // 本局遗物决策用的"已遇 Boss / 已点次数"状态
