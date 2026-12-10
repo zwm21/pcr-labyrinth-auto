@@ -24,6 +24,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -53,36 +55,31 @@ jobs:
           python3 - <<'PY'
           import os
           import pathlib
-          import re
+          import sys
 
-          gradle = pathlib.Path("android/app/build.gradle.kts").read_text(encoding="utf-8")
-          code_m = re.search(r"versionCode\s*=\s*(\d+)", gradle)
-          name_m = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)
-          if not code_m or not name_m:
-              raise SystemExit("Failed to parse versionCode or versionName from android/app/build.gradle.kts")
+          sys.path.insert(0, str(pathlib.Path("tools").resolve()))
+          from version import extract_changelog_section, resolve_version
 
-          version_code = code_m.group(1)
-          version_name = name_m.group(1)
+          info = resolve_version(".")
+          version_code = str(info.version_code)
+          version_name = info.version_name
           ref_type = os.environ.get("REF_TYPE", "")
           ref_name = os.environ.get("REF_NAME", "")
           tag = ref_name if ref_type == "tag" else f"v{version_name}"
 
           changelog_path = pathlib.Path("CHANGELOG.md")
-          notes = []
+          changelog_text = ""
           if changelog_path.exists():
-              heading_re = re.compile(rf"^##\s+v?{re.escape(version_name)}(?:$|\D)")
-              in_section = False
-              for line in changelog_path.read_text(encoding="utf-8").splitlines():
-                  if line.startswith("## "):
-                      if in_section:
-                          break
-                      in_section = bool(heading_re.match(line))
-                  if in_section:
-                      notes.append(line)
+              changelog_text = extract_changelog_section(
+                  changelog_path.read_text(encoding="utf-8"),
+                  version_name,
+                  info.base_version_name,
+              )
+          if not changelog_text:
+              changelog_text = f"## {version_name}"
 
           runner_temp = pathlib.Path(os.environ["RUNNER_TEMP"])
           changelog_file = runner_temp / "changelog.md"
-          changelog_text = "\n".join(notes).strip() or f"## {version_name}"
           changelog_file.write_text(changelog_text + "\n", encoding="utf-8")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
@@ -180,6 +177,7 @@ jobs:
 
           python3 - "${APK_PATH}" "${SHA_PATH}" <<'PY'
           import hashlib
+          import json
           import os
           import pathlib
           import subprocess
@@ -206,6 +204,14 @@ jobs:
 
           version_name = os.environ["VERSION_NAME"]
           version_code = os.environ["VERSION_CODE"]
+          meta_path = pathlib.Path("android/app/build/outputs/apk/release/output-metadata.json")
+          if meta_path.exists():
+              meta = json.loads(meta_path.read_text(encoding="utf-8"))
+              elements = meta.get("elements") or []
+              if elements:
+                  apk_ver = str(elements[0].get("versionName", ""))
+                  if apk_ver != version_name:
+                      raise SystemExit(f"APK versionName mismatch: {apk_ver} != {version_name}")
           ref_name = os.environ["REF_NAME"]
           commit_sha = os.environ["COMMIT_SHA"]
           short_sha = commit_sha[:7]

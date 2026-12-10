@@ -94,8 +94,9 @@ object UpdateChecker {
     }.getOrDefault(0)
 
     fun versionName(ctx: Context): String = runCatching {
-        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName.orEmpty()
-    }.getOrDefault("?")
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+            ?.takeIf { it.isNotBlank() }
+    }.getOrNull() ?: com.lmj.labyrinthauto.BuildConfig.VERSION_NAME
 
     /** debug 包不能自更新：签名与发布包不同，装上会报"应用未安装/签名冲突" */
     fun isDebuggable(ctx: Context): Boolean =

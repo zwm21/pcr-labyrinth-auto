@@ -6,6 +6,53 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+fun runGit(vararg args: String): String? = runCatching {
+    val appDir = projectDir
+    val execOutput = providers.exec {
+        workingDir = appDir
+        commandLine(listOf("git") + args)
+        environment("GIT_TERMINAL_PROMPT", "0")
+        isIgnoreExitValue = true
+    }
+    if (execOutput.result.get().exitValue == 0) {
+        execOutput.standardOutput.asText.get()
+    } else {
+        null
+    }
+}.getOrNull()
+
+/**
+ * 动态版本号：`<baseVersionName>.<更新该版本后的新提交数>`。
+ * 沿 `--first-parent` 历史回溯 `build.gradle.kts`，定位当前基础版本号首次生效的提交，
+ * 再统计该提交到 `HEAD` 的新提交数（无 Git 历史时回退为 `.0`）。
+ */
+fun resolveDynamicVersionName(baseVersionName: String): String {
+    val versionLineRegex = Regex("""^\s*versionName\s*=\s*"([^\r\n"]+)"""", RegexOption.MULTILINE)
+    val buildFileName = buildFile.name
+    val commitsOut = runGit(
+        "log", "--first-parent", "--format=%H", "--", buildFileName,
+    ) ?: return "$baseVersionName.0"
+
+    var anchorCommit: String? = null
+    for (commit in commitsOut.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }) {
+        val histText = runGit("show", "$commit:./$buildFileName") ?: break
+        val commitBaseVersion = versionLineRegex.find(histText)?.groupValues?.get(1)
+        if (commitBaseVersion == baseVersionName) {
+            anchorCommit = commit
+        } else {
+            break
+        }
+    }
+
+    val anchor = anchorCommit ?: return "$baseVersionName.0"
+    val commitCount = runGit("rev-list", "--count", "$anchor..HEAD")
+        ?.trim()
+        ?.toIntOrNull()
+        ?.coerceAtLeast(0)
+        ?: 0
+    return "$baseVersionName.$commitCount"
+}
+
 android {
     namespace = "com.lmj.labyrinthauto"
     compileSdk = 35
@@ -38,6 +85,8 @@ android {
 
         // 反馈用（见上面 giteeToken）：空的就表示这次构建不带反馈上传能力
         buildConfigField("String", "GITEE_TOKEN", "\"$giteeToken\"")
+
+        versionName = resolveDynamicVersionName(requireNotNull(versionName))
     }
 
     // 发布签名：读取 android/keystore.properties（本地、已 gitignore，含密码）。

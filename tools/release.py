@@ -51,6 +51,12 @@ import urllib.parse
 import urllib.request
 import uuid
 
+_TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+from version import extract_changelog_section, resolve_version
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # labyrinth_auto_android/
 ANDROID = os.path.join(ROOT, "android")
 GRADLE = os.path.join(ANDROID, "app", "build.gradle.kts")
@@ -119,16 +125,14 @@ def gh_token():
 
 
 def gradle_versions():
-    txt = open(GRADLE, "r", encoding="utf-8").read()
-    code = int(re.search(r"versionCode\s*=\s*(\d+)", txt).group(1))
-    name = re.search(r'versionName\s*=\s*"([^"]+)"', txt).group(1)
-    return code, name
+    info = resolve_version(ROOT)
+    return info.version_code, info.version_name
 
 
 def bump_gradle(code, name):
     txt = open(GRADLE, "r", encoding="utf-8").read()
-    new = re.sub(r"versionCode\s*=\s*\d+", "versionCode = %d" % code, txt)
-    new = re.sub(r'versionName\s*=\s*"[^"]+"', 'versionName = "%s"' % name, new)
+    new = re.sub(r"versionCode\s*=\s*\d+", "versionCode = %d" % code, txt, count=1)
+    new = re.sub(r'versionName\s*=\s*"[^"]+"', 'versionName = "%s"' % name, new, count=1)
     if new != txt:
         open(GRADLE, "w", encoding="utf-8", newline="\n").write(new)
         say("已更新 build.gradle.kts → versionCode=%d versionName=%s" % (code, name))
@@ -379,11 +383,17 @@ def main():
     if gh_components:
         return gh_sync_components(dry)
 
-    cur_code, cur_name = gradle_versions()
+    ver_info = resolve_version(ROOT)
+    cur_code, cur_name, base_name = (
+        ver_info.version_code, ver_info.version_name, ver_info.base_version_name
+    )
     if version or code:
         new_code = code if code else cur_code + (1 if version else 0)
-        bump_gradle(new_code, version or cur_name)
-        cur_code, cur_name = gradle_versions()
+        bump_gradle(new_code, version or base_name)
+        ver_info = resolve_version(ROOT)
+        cur_code, cur_name, base_name = (
+            ver_info.version_code, ver_info.version_name, ver_info.base_version_name
+        )
     say("当前版本：versionCode=%d versionName=%s" % (cur_code, cur_name))
 
     if pack:
@@ -422,7 +432,7 @@ def main():
 
     # ③ latest.json
     tag = "v%s" % cur_name
-    notes = _changelog_head(cur_name)
+    notes = _changelog_head(cur_name, base_name)
     if not notes:
         # ★CHANGELOG 里没写这一版会让 Gitee 直接拒收：
         #   HTTP 400「验证失败：发行版的描述不能为空」——2026-10-26 发 0.3.1 时踩到。
@@ -580,23 +590,14 @@ def _raw_of_gz(path):
     return n, h.hexdigest()
 
 
-def _changelog_head(version):
+def _changelog_head(version, base_version=None):
     """取 CHANGELOG.md 里 `## <version>` 这一节（给 App 的更新说明用）"""
     path = os.path.join(ROOT, "CHANGELOG.md")
     try:
-        lines = open(path, "r", encoding="utf-8").read().splitlines()
+        text = open(path, "r", encoding="utf-8").read()
     except OSError:
         return ""
-    out, on = [], False
-    for ln in lines:
-        if ln.startswith("## "):
-            if on:
-                break
-            on = version in ln
-        if on:
-            out.append(ln)
-    text = "\n".join(out).strip()
-    return text[:2000]
+    return extract_changelog_section(text, version, base_version, max_chars=2000)
 
 
 if __name__ == "__main__":
