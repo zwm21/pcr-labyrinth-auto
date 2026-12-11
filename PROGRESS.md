@@ -21,3 +21,9 @@
   - 新增归一化对拍基准 `tests/fixtures/shop_policy_v2_differential.json` 与 `ShopPolicyV2DifferentialTest`（6 项测试，覆盖 7 组多步对拍序列与源码原生规则/会话边界）。
 - 验证：`:app:testDebugUnitTest :app:assembleDebug` 通过（总计 235 tests：233 passed / 0 failed / 2 pre-existing skipped，`TeamPortProbeTest` 2 项既有跳过；`ShopPolicyV2Test` 52/52、`ShopPolicyV2DifferentialTest` 6/6、`ShopDpTest` 2/2、`RelicShopPortTest` 1/1、`RelicChoiceStarRankTest` 8/8、`RelicOrderDefaultTest` 28/28 均通过）。未改动 `ShopPlan.kt`、`ShopDp.kt`、`RelicPick.kt`、`RelicTables.kt`、`RelicRules.kt`、`agent_base.js`。
 - 当前状态：完成代码、对拍测试、完整单测与 debug 构建，准备提交本地 commit。
+
+## 2026-12-11：诊断 GitHub Action 48709487076 失败
+
+- 证据：运行 `c0c0fe2` 的第 2 次尝试仍在 `Set up Android SDK` 失败；日志显示预装 `sdkmanager` 为 `20.0`，`android-actions/setup-android@v3` 因版本不匹配下载 `16.0` 后执行 `sdkmanager tools`，最终报 `Warning: Failed to find package 'tools'` 并以退出码 1 结束。
+- 根因：上游 Google 已停止提供旧 `tools` 包；`setup-android` 上游 issue #537 / PR #538 确认同一问题，并已在 v4 将默认安装包改为 `platform-tools`。
+- 修复：将 `.github/workflows/build-release.yml:37` 的 `android-actions/setup-android@v3` 升级为 `@v4`，避免安装已停止提供的 `tools` 包。按用户要求未运行本地构建；待提交并推送。
