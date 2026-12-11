@@ -132,6 +132,61 @@ class CharaPick(
 
     private val acts = HashMap<String, Act>()
 
+    private val unitIdByName: Map<String, Int> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val out = HashMap<String, Int>(tables.units.size)
+        for ((k, v) in tables.units) {
+            val uid = k.toIntOrNull() ?: continue
+            val nm = v.optString("name").trim()
+            if (nm.isNotEmpty()) out.putIfAbsent(nm, uid)
+        }
+        out
+    }
+
+    /** 商店商品解析为角色 unitId（支持 unitId / 数字型 rewardId / 角色名）。 */
+    fun resolveShopUnitId(item: JSONObject): Int? {
+        val directUid = (item.opt("unitId") as? Number)?.toInt()
+        if (directUid != null && directUid > 0 && tables.unit(directUid.toString()) != null) {
+            return directUid
+        }
+        val rid = item.opt("rewardId")
+        if (rid is Number) {
+            val id = rid.toInt()
+            if (tables.unit(id.toString()) != null) return id
+        } else if (rid is String) {
+            val trimmed = rid.trim()
+            trimmed.toIntOrNull()?.let { id ->
+                if (tables.unit(id.toString()) != null) return id
+            }
+            if (trimmed.isNotEmpty()) {
+                unitIdByName[trimmed]?.let { return it }
+            }
+        }
+        val itemName = item.optString("name").trim()
+        if (itemName.isNotEmpty()) {
+            unitIdByName[itemName]?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * 商店具名角色规则评分（不使用推理模型）：与 [pickLabReward] 同源的 `(lvl, tier + soft, aidx)`，
+     * 转为越大越优的数值分；无法解析、缺少上下文或无有效评级（`tier <= 0`）时返回 `Double.NaN`。
+     */
+    fun shopCharScore(unitId: Int, ctx: LabSelCtx?): Double {
+        if (ctx == null || unitId <= 0) return Double.NaN
+        val s = unitId.toString()
+        if (tables.unit(s) == null) return Double.NaN
+        val tier = rules.tierOf(s) ?: 0
+        if (tier <= 0) return Double.NaN
+        val ev = evalRule(unitId, "", ctx)
+        return ev.lvl * 1_000_000.0 + (ev.tier + ev.soft) * 1_000.0 + (100.0 - ev.aidx)
+    }
+
+    fun shopCharScore(item: JSONObject, ctx: LabSelCtx?): Double {
+        val uid = resolveShopUnitId(item) ?: return Double.NaN
+        return shopCharScore(uid, ctx)
+    }
+
     fun uname(uid: Int): String =
         tables.unit(uid.toString())?.optString("name")?.takeUnless { it.isEmpty() } ?: "?"
 
@@ -214,19 +269,15 @@ class CharaPick(
         questId: Int = 0,
         /** ★多目标（2026-11-14 用户："按已选全部敌人加权"）：关卡 questId → 权重 */
         targets: List<Pair<Int, Double>> = emptyList(),
+        useModel: Boolean = byModel,
     ): LabPickResult? {
         if (cards.isEmpty()) return null
         // ★推理模型（2026-11-14 用户）：逐个候选算「加进池子后最优队胜率提升」，多目标按权重加权；
         //   模型不可用 / 关卡不在词表 / 候选全不认识 ⇒ 静默走下面的规则版。
-        if (byModel && ctx.own.isNotEmpty()) {
+        if (useModel && ctx.own.isNotEmpty()) {
             // ★不选 NPC 角色（2026-11-13 用户）：模型路径也必须遵守 —— 先把 NPC 卡从候选里剔除
             //   （与下方规则版同口径：三张全 NPC 时忽略该设置）。模型只在剩下的卡里算、选。
-            val candIdx = if (excludeNpc) {
-                val nonNpc = cards.indices.filter { !cards[it].optBoolean("npc", false) }
-                if (nonNpc.isNotEmpty()) nonNpc else cards.indices.toList()
-            } else {
-                cards.indices.toList()
-            }
+            val candIdx = candidateIndices(cards)
             val candCards = candIdx.map { cards[it] }
             val ids = candCards.map { (it.opt("unitId") as? Number)?.toInt() ?: 0 }
             // ★缓存（2026-11-14）：模型算一次要 4~5 秒，而 `handleLabSelection` 每轮循环都会调进来，
@@ -256,56 +307,13 @@ class CharaPick(
                 return LabPickResult(cards[i], i, "模型：胜率增益最高", 0, 0)
             }
         }
-        val tankTag = TagIds.T["tank"]!!; val mtankTag = TagIds.T["mtank"]!!
-        val knockTag = TagIds.T["knock"]!!; val drainTag = TagIds.T["drain"]!!
-        // ★不使用 NPC 角色（2026-11-13 用户）：agent 的 labSelection 给每张卡带 `npc`（unitType==2）。
-        //   先剔掉 NPC 卡；**三张全是 NPC 时忽略该设置**（照常选，别停手）。
-        //   用原始下标取卡，不要重排 —— 返回的 index 要拿去点第几张卡。
-        val idxs = if (excludeNpc) {
-            val nonNpc = cards.indices.filter { !cards[it].optBoolean("npc", false) }
-            if (nonNpc.isNotEmpty()) nonNpc else cards.indices.toList()
-        } else {
-            cards.indices.toList()
-        }
+        val idxs = candidateIndices(cards)
         val rows = ArrayList<RankRow>(idxs.size)
         for (i in idxs) {
             val c = cards[i]
             val uid = (c.opt("unitId") as? Number)?.toInt() ?: 0
-            val s = uid.toString()
-            val ts = if (uid != 0) rules.tagsOf(s) else emptySet()
-            val tier = if (uid != 0) (rules.tierOf(s) ?: 0) else 0
-            val dotk = if (uid != 0) rules.dotKindsOf(s) else emptySet()
-            val attr = if (uid != 0) (tables.unit(s)?.optString("attr") ?: "") else cardAttr(c)
-            val aidx = attrIdx(attr)
-            var lvl = 0; var why = "评分"; var soft = 0; var softWhy = ""
-            val ok = tier >= PICK_MIN_TIER            // PICK_MIN_TIER=0 ⇒ 只要有表就举手
-            val dotTotal = (ctx.dotKinds union ctx.relicDot).size
-            if (ok && dotk.isNotEmpty()) {
-                if (dotTotal == 0) { lvl = 5; why = "dot（当前角色与遗物都没有 dot）" }
-                else if (dotTotal < DOT_KINDS_MAX) {
-                    soft = DOT_SOFT_BONUS
-                    softWhy = "dot（已有 %d 类 dot，给 +%d 档软优先）".format(dotTotal, soft)
-                }
-            }
-            if (lvl == 0 && ok && (ctx.area ?: 0) >= TANK_AREA && !ctx.hasTank && !ctx.hasMtank
-                && (tankTag in ts || mtankTag in ts)) {
-                lvl = 4
-                why = "坦克（第 %s 层，队里没有坦克）%s".format(ctx.area, if (mtankTag in ts) "（兼职坦克）" else "")
-            }
-            if (lvl == 0 && ok && knockTag in ts && !ctx.hasKnock) { lvl = 3; why = "强击退（第一个）" }
-            if (lvl == 0 && ok && !ctx.hasDrainTank && tier >= 5 && drainTag in ts
-                && (tankTag in ts || mtankTag in ts)) { lvl = 2; why = "S 级「抽蓝+坦克」（第一个）" }
-            if (lvl == 0 && ok) {
-                val fix = TagIds.FIX_TAGS.keys.filter { it in ts }
-                val newFix = fix.filter { it !in ctx.ownFix }
-                if (newFix.isNotEmpty()) {
-                    lvl = 1; why = "对策（当前没有）：" + newFix.joinToString("、") { TagIds.FIX_TAGS[it] ?: it }
-                } else if (fix.isNotEmpty() && tier > (fix.map { ctx.fixBest.getOrDefault(it, 0) }.maxOrNull() ?: 0)) {
-                    lvl = 1; why = "对策（已持有但这张评级更高）：" + fix.joinToString("、") { TagIds.FIX_TAGS[it] ?: it }
-                }
-            }
-            if (lvl == 0 && soft != 0) why = softWhy
-            rows.add(RankRow(c, i, why, lvl, tier, soft, aidx))
+            val ev = evalRule(uid, if (uid == 0) cardAttr(c) else "", ctx)
+            rows.add(RankRow(c, i, ev.why, ev.lvl, ev.tier, ev.soft, ev.aidx))
         }
         rows.sortWith(compareBy({ -it.lvl }, { -(it.tier + it.soft) }, { it.aidx }, { it.i }))
         val top = rows.first()
@@ -358,6 +366,71 @@ class CharaPick(
 
     /** 排序中间行（PC `lab_select_rank` 的 out 元素） */
     private data class RankRow(val c: JSONObject, val i: Int, val why: String, val lvl: Int, val tier: Int, val soft: Int, val aidx: Int)
+
+    private fun candidateIndices(cards: List<JSONObject>): List<Int> {
+        if (!excludeNpc) return cards.indices.toList()
+        val nonNpc = cards.indices.filter { !cards[it].optBoolean("npc", false) }
+        return nonNpc.ifEmpty { cards.indices.toList() }
+    }
+
+    private data class RuleEval(val why: String, val lvl: Int, val tier: Int, val soft: Int, val aidx: Int)
+
+    private fun evalRule(uid: Int, attrFallback: String, ctx: LabSelCtx): RuleEval {
+        val tankTag = TagIds.T["tank"]!!
+        val mtankTag = TagIds.T["mtank"]!!
+        val knockTag = TagIds.T["knock"]!!
+        val drainTag = TagIds.T["drain"]!!
+        val s = uid.toString()
+        val ts = if (uid != 0) rules.tagsOf(s) else emptySet()
+        val tier = if (uid != 0) (rules.tierOf(s) ?: 0) else 0
+        val dotk = if (uid != 0) rules.dotKindsOf(s) else emptySet()
+        val attr = if (uid != 0) (tables.unit(s)?.optString("attr") ?: "") else attrFallback
+        val aidx = attrIdx(attr)
+        var lvl = 0
+        var why = "评分"
+        var soft = 0
+        var softWhy = ""
+        val ok = tier >= PICK_MIN_TIER
+        val dotTotal = (ctx.dotKinds union ctx.relicDot).size
+        if (ok && dotk.isNotEmpty()) {
+            if (dotTotal == 0) {
+                lvl = 5
+                why = "dot（当前角色与遗物都没有 dot）"
+            } else if (dotTotal < DOT_KINDS_MAX) {
+                soft = DOT_SOFT_BONUS
+                softWhy = "dot（已有 %d 类 dot，给 +%d 档软优先）".format(dotTotal, soft)
+            }
+        }
+        if (lvl == 0 && ok && (ctx.area ?: 0) >= TANK_AREA && !ctx.hasTank && !ctx.hasMtank &&
+            (tankTag in ts || mtankTag in ts)
+        ) {
+            lvl = 4
+            why = "坦克（第 %s 层，队里没有坦克）%s".format(ctx.area, if (mtankTag in ts) "（兼职坦克）" else "")
+        }
+        if (lvl == 0 && ok && knockTag in ts && !ctx.hasKnock) {
+            lvl = 3
+            why = "强击退（第一个）"
+        }
+        if (lvl == 0 && ok && !ctx.hasDrainTank && tier >= 5 && drainTag in ts &&
+            (tankTag in ts || mtankTag in ts)
+        ) {
+            lvl = 2
+            why = "S 级「抽蓝+坦克」（第一个）"
+        }
+        if (lvl == 0 && ok) {
+            val fix = TagIds.FIX_TAGS.keys.filter { it in ts }
+            val newFix = fix.filter { it !in ctx.ownFix }
+            if (newFix.isNotEmpty()) {
+                lvl = 1
+                why = "对策（当前没有）：" + newFix.joinToString("、") { TagIds.FIX_TAGS[it] ?: it }
+            } else if (fix.isNotEmpty() && tier > (fix.map { ctx.fixBest.getOrDefault(it, 0) }.maxOrNull() ?: 0)) {
+                lvl = 1
+                why = "对策（已持有但这张评级更高）：" + fix.joinToString("、") { TagIds.FIX_TAGS[it] ?: it }
+            }
+        }
+        if (lvl == 0 && soft != 0) why = softWhy
+        return RuleEval(why, lvl, tier, soft, aidx)
+    }
 
     // ────────────────────────── 识别公会（dry-run）──────────────────────────
 

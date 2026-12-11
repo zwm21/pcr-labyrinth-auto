@@ -16,6 +16,9 @@ import com.lmj.labyrinthauto.logic.party.PartyPlan
 import com.lmj.labyrinthauto.logic.relic.RelicPick
 import com.lmj.labyrinthauto.logic.relic.RelicStarRank
 import com.lmj.labyrinthauto.logic.shop.ShopPlan
+import com.lmj.labyrinthauto.logic.shop.ShopPolicyInput
+import com.lmj.labyrinthauto.logic.shop.ShopPolicyTerminal
+import com.lmj.labyrinthauto.logic.shop.ShopPolicyV2
 import com.lmj.labyrinthauto.logic.shop.ShopSampleLog
 import com.lmj.labyrinthauto.logic.team.Rules
 import com.lmj.labyrinthauto.logic.team.TagIds
@@ -504,13 +507,20 @@ object MazeLoop {
         // ★精确 DP（3 层 b=3 / 5 层 b=2）优先接管「买几件 + 买完刷不刷」，4 层与关闭时走 PC 旧逻辑
         // ★遗物序走「多级表」引擎（2026-12-01）：表来自设置页（策略 → 遗物选择），每局读一次
         val relicRules = RerollSettings.loadRelicRules(ctx)
+        val relicTables = GameData.relicTables(ctx)
+        val shopStrategy = RerollSettings.loadShopStrategy(ctx)
         val shopPlan = ShopPlan(
-            GameData.relicTables(ctx),
+            relicTables,
             dp = if (RerollSettings.loadShopUseDp(ctx)) GameData.shopDp(ctx) else null,
             relicRules = relicRules,
         )
         // 遗物三选一决策层（PC RelicPick）
-        relicPick = RelicPick(GameData.relicTables(ctx), relicRules, RelicStarRank::rank)
+        relicPick = RelicPick(relicTables, relicRules, RelicStarRank::rank)
+        val shopPolicyV2 = if (shopStrategy == RerollSettings.ShopStrategy.RESERVE_EXHAUSTIVE) {
+            ShopPolicyV2(relicTables, relicPick, charaPick)
+        } else {
+            null
+        }
         // 编队决策层要用：关卡判定表（boss/ex）+ 加速遗物技能值口径（PC: party_ctx_cached / _ex_resolve）
         PartyPlan.loadTables(ctx)
         // 本局遗物决策用的"已遇 Boss / 已点次数"状态
@@ -551,6 +561,9 @@ object MazeLoop {
         //   `shopQuota` 等是**单例字段**，跨局必须清 —— 否则新局进同一家店（blockId/area 相同）
         //   会沿用上一局的清单，按一个货架上根本不存在的品类挑件 ⇒ 一件不买。
         shopQuota = null; shopQuotaKey = null; shopQuotaRejectN = 0
+        shopV2Plan = null; shopV2PlanKey = null; shopV2ShelfSig = null
+        shopCharaCtx = null; shopCharaCtxKey = null
+        shopHaltDiag = null; shopHaltLogAt = 0L
         shopRefreshKey = null; shopRefreshCount = 0; shopRefreshAt = 0L
         shopRefreshFailN = 0
         shopBought = false
@@ -1430,7 +1443,7 @@ object MazeLoop {
                     2 -> handleLabSelection(input, st, tag, charaPick, tries, "门票")   // PC 门票页（同 DialogLabyrinthSelection）
                     3 -> { /* USE_RELIC 演出，仅等待、不做决策（PC MAZE_WAIT_ONLY={3}） */ }
                     4 -> handleEventChoice(input, tag, tries, jStr(st, "pageTop"))   // PC EVENT_CHOICE(1088)
-                    7 -> handleShop(input, st, tag, tries, screenW, screenH, shopPlan)   // PC SHOP(4728)
+                    7 -> handleShop(input, st, tag, tries, screenW, screenH, shopPlan, shopPolicyV2, charaPick)   // PC SHOP(4728)
                     8 -> handleEventEffect(input, st, tag, tries, screenW, screenH)  // PC EVENT_EFFECT(1190)
                     // 遗物三选一：读候选卡 rewardId+按钮坐标，按 RelicPick.pickCard 选一张（PC RELIC_CHOICE 6297）
                     9 -> acted = handleRelicChoice(input, st, tag, tries)
@@ -4287,6 +4300,44 @@ object MazeLoop {
     private var shopQuota: ShopPlan.Quota? = null
     private var shopQuotaKey: String? = null
 
+    /** 可选策略 [ShopPolicyV2] 的本轮缓存：非第四区整轮清单按 (rewardId, price) 多重集扣减；第四区只缓存 1 件。 */
+    private class ShopV2CachedPlan(
+        val remaining: MutableMap<Pair<String, Int>, Int>,
+        val terminal: ShopPolicyTerminal,
+        val refresh: Boolean,
+        val diag: String,
+        val oneStar: Int,
+        val twoStar: Int,
+        val threeStar: Int,
+        val imprint: Int,
+        val candidateCount: Int,
+    ) {
+        fun total(): Int = remaining.values.sumOf { it.coerceAtLeast(0) }
+
+        fun consume(rid: String, price: Int) {
+            val key = rid to price
+            val cur = remaining[key] ?: 0
+            if (cur > 1) remaining[key] = cur - 1 else remaining.remove(key)
+        }
+
+        fun summary(): String =
+            "1★$oneStar 2★$twoStar 3★$threeStar 印记$imprint" +
+                when (terminal) {
+                    ShopPolicyTerminal.REFRESH -> " → 买完刷新"
+                    ShopPolicyTerminal.REPLAN -> " → 买后重算"
+                    ShopPolicyTerminal.LEAVE -> " → 不刷"
+                    ShopPolicyTerminal.HALT -> " → 停机"
+                }
+    }
+
+    private var shopV2Plan: ShopV2CachedPlan? = null
+    private var shopV2PlanKey: String? = null
+    private var shopV2ShelfSig: String? = null
+    private var shopCharaCtx: CharaPick.LabSelCtx? = null
+    private var shopCharaCtxKey: String? = null
+    private var shopHaltDiag: String? = null
+    private var shopHaltLogAt = 0L
+
     /** "空清单但货架有候选"被丢弃的**连续**次数（超过 [SHOP_QUOTA_REJECT_MAX] 就不再纠缠，防卡死） */
     private var shopQuotaRejectN = 0
 
@@ -4364,6 +4415,57 @@ object MazeLoop {
     private fun shopBuyable(it: JSONObject): Boolean =
         !Py.truthy(it.opt("isSold")) && (Py.num(it, "availability")?.toInt() ?: -1) == 1
 
+    /** 同步扣减当前生效的购买计划（默认清单或可选 V2 清单；第四区买完一件立即清缓存重算）。 */
+    private fun consumeActiveShopPlan(kind: String) {
+        shopQuota?.consume(kind)
+        val v2 = shopV2Plan ?: return
+        if (v2.terminal == ShopPolicyTerminal.REPLAN) {
+            shopV2Plan = null
+            shopCharaCtx = null
+        } else {
+            v2.consume(shopPendRid ?: "", shopPendPrice)
+        }
+    }
+
+    private fun activePlanRemainSuffix(): String {
+        shopQuota?.let { return "；清单剩 $it" }
+        val v2 = shopV2Plan
+        return if (v2 != null) {
+            "；可选策略剩 ${v2.total()} 件"
+        } else {
+            ""
+        }
+    }
+
+    private fun v2PlanFitsShelf(items: List<JSONObject>, plan: ShopV2CachedPlan): Boolean {
+        val avail = HashMap<Pair<String, Int>, Int>()
+        for (it in items) {
+            if (!shopBuyable(it)) continue
+            val rid = it.opt("rewardId")?.toString() ?: ""
+            val price = (it.opt("price") as? Number)?.toInt() ?: 0
+            val k = rid to price
+            avail[k] = (avail[k] ?: 0) + 1
+        }
+        return plan.remaining.all { (k, need) -> need <= (avail[k] ?: 0) }
+    }
+
+    private fun pickByV2Plan(items: List<JSONObject>, plan: ShopV2CachedPlan): List<JSONObject> {
+        val left = HashMap(plan.remaining)
+        val out = ArrayList<JSONObject>(plan.total())
+        for (it in items) {
+            if (!shopBuyable(it)) continue
+            val rid = it.opt("rewardId")?.toString() ?: ""
+            val price = (it.opt("price") as? Number)?.toInt() ?: 0
+            val k = rid to price
+            val n = left[k] ?: 0
+            if (n > 0) {
+                left[k] = n - 1
+                out.add(it)
+            }
+        }
+        return out
+    }
+
     /** PC `_shop_slot_index`(4566)：商品全局序号 gi → 屏上槽位数组下标（滚动后按底部对齐换算） */
     private fun shopSlotIndex(gi: Int, total: Int, n: Int): Int? {
         if (n <= 0) return null
@@ -4386,6 +4488,8 @@ object MazeLoop {
         screenW: Int,
         screenH: Int,
         shopPlan: ShopPlan,
+        shopPolicyV2: ShopPolicyV2? = null,
+        charaPick: CharaPick? = null,
     ) {
         val n = bump(tries, tag)
         // ★购买子链的交易锁（2026-11-02 用户方案，见 [SHOP_BUY_TIMEOUT_MS]）：
@@ -4395,10 +4499,10 @@ object MazeLoop {
             if (shopBuyStep >= 3) {
                 // 走完 确认框 → 到账提示 → 回商店 ⇒ 这就是"买到"的铁证，**此时才计数**
                 val kind = shopPendKind ?: "?"
-                shopQuota?.consume(kind)
+                consumeActiveShopPlan(kind)
                 AppState.addLog(
                     "商店：✔ 买到 $kind（#${shopPendGi} ${shopPendRid}）确认框→到账→回商店，${cost}ms" +
-                        (shopQuota?.let { "；清单剩 $it" } ?: ""),
+                        activePlanRemainSuffix(),
                 )
                 // 挂起对账：等本轮读到金币后核对"扣的钱是不是正好等于这件的价"
                 shopChkKind = kind; shopChkPrice = shopPendPrice; shopChkCoin = shopPendCoinBefore
@@ -4476,6 +4580,10 @@ object MazeLoop {
         if (rkey != shopRefreshKey) {
             // 换店 ⇒ 买过标记也清；★购买清单/待确认件同样作废（不同店的货架/金币无关）
             shopRefreshCount = 0; shopRefreshKey = rkey; shopBought = false; shopQuota = null
+            shopV2Plan = null; shopV2PlanKey = null; shopV2ShelfSig = null
+            shopCharaCtx = null; shopCharaCtxKey = null
+            shopHaltDiag = null; shopHaltLogAt = 0L
+            shopPolicyV2?.resetArea4Session()
             shopRefreshAt = 0L
             shopRefreshFailN = 0
             shopQuotaRejectN = 0
@@ -4522,10 +4630,17 @@ object MazeLoop {
                 delay(SHOP_COIN_GAP_MS)
                 return
             }
-            AppState.addLog(
-                "[!] 商店金币 ${SHOP_COIN_WAIT_MS / 1000}s 内始终读到 ${coinRead ?: "空"} → 按 0 继续" +
-                    "（不买不刷、将关闭商店；若画面上确有金币，请手动处理）",
-            )
+            if (shopPolicyV2 != null && coinRead == null) {
+                AppState.addLog(
+                    "[!] 商店金币 ${SHOP_COIN_WAIT_MS / 1000}s 内始终读不到" +
+                        "（可选策略下停机不猜、不关店；若画面上确有金币，请手动处理）",
+                )
+            } else {
+                AppState.addLog(
+                    "[!] 商店金币 ${SHOP_COIN_WAIT_MS / 1000}s 内始终读到 ${coinRead ?: "空"} → 按 0 继续" +
+                        "（不买不刷、将关闭商店；若画面上确有金币，请手动处理）",
+                )
+            }
         } else {
             shopCoinBadKey = null
             shopCoinBadAt = 0L
@@ -4541,12 +4656,32 @@ object MazeLoop {
         // ★同级遗物序的上下文（2026-10-22）：敌人情况（3 区 Boss 是否毒液）+ 当前遗物 + 待选遗物，
         //   统一交给 [RelicPick.sortSameStar]（三选一那边用同一个函数）。
         if (shopRelicCtxKey != rkey) { shopRelicCtxKey = rkey; shopRelicCtx = null }
+        if (shopCharaCtxKey != rkey) { shopCharaCtxKey = rkey; shopCharaCtx = null }
+        var ownRelicsCached: JSONObject? = null
         val relicCtx = shopRelicCtx ?: run {
-            val own = AgentApi.labOwnRelics()
+            val own = AgentApi.labOwnRelics().also { ownRelicsCached = it }
             // ★读不到持有遗物 ⇒ 传 null（只用静态系列序），别拿"空持有"当真：
             //   那会让 dot 判成"本局还没有 → -2 最优先"，排序会跑偏。下次轮询再试。
             if (own == null) null
             else relicPick.relicCtx(own, area, bossByArea[3], bossByArea[5]).also { shopRelicCtx = it }
+        }
+        val charaCtx = if (shopPolicyV2 != null && area == 4 && charaPick != null) {
+            shopCharaCtx ?: run {
+                val u = AgentApi.labUnits()
+                val own = ownRelicsCached ?: AgentApi.labOwnRelics()
+                if (u == null || own == null) {
+                    null
+                } else {
+                    val unitIds = intList(u, "unitIds")
+                    val relicArr = own.optJSONArray("relics")
+                    val relicIds = (0 until (relicArr?.length() ?: 0))
+                        .mapNotNull { relicArr?.optJSONObject(it)?.opt("relicId") }
+                    charaPick.buildCtx(area, unitIds, relicIds, relicArr?.length() ?: 0)
+                        .also { shopCharaCtx = it }
+                }
+            }
+        } else {
+            null
         }
         // ★上一件的**到账确认**（2026-11-02 用户："判断'买了'的依据是什么"）：
         //   点完不立刻扣清单，这里读回货架核对，**确认真买到才扣**；没到账就不扣、下一轮再点。
@@ -4561,7 +4696,7 @@ object MazeLoop {
             val cntNow = items.count { shopBuyable(it) && it.opt("rewardId")?.toString() == rid }
             val gone = cntNow < shopPendCntBefore
             if (paid || gone) {
-                shopQuota?.consume(kind)                    // ✔ 确认买到，清单才扣
+                consumeActiveShopPlan(kind)                    // ✔ 确认买到，清单才扣
                 AppState.addLog(
                     "商店：✔ 买到 $kind（#${gi} $rid）" +
                         (if (paid) " 金币 $shopPendCoinBefore→$coinNow" else " 同款 $shopPendCntBefore→$cntNow 件") +
@@ -4573,7 +4708,7 @@ object MazeLoop {
                     "[!] 商店：$kind（#${gi} $rid）点了 $SHOP_PEND_MAX 次、金币和货架都没变 → 放弃该件" +
                         "（清单扣掉继续；若是「钱不够/被限购」，属正常）",
                 )
-                shopQuota?.consume(kind)
+                consumeActiveShopPlan(kind)
                 shopPendKind = null; shopPendGi = -1; shopPendRetry = 0
             } else {
                 shopPendRetry++
@@ -4638,41 +4773,114 @@ object MazeLoop {
         //   key 里带 `shopRefreshCount` ⇒ **刷新后自动作废**重新决策；换店上面已清。
         //   清单存在时 [ShopPlan.shopPlan] 不跑 DP，只按清单从当前货架挑件（具体哪个遗物照旧现排序现取）。
         val qkey = "$rkey|$shopRefreshCount"
-        if (shopQuotaKey != qkey) { shopQuotaKey = qkey; shopQuota = null }
-        // ★2026-11-10（用户反馈："清单里 3★、货架上只有 3 个 1★ + 印记"）：清单 key **不含货架内容**，
-        //   货架在脚本察觉之外变了（游戏自己刷新 / 跨局残留 / 刷新那一帧读到旧货架）时，
-        //   清单会指向货架上不存在的品类 ⇒ 按清单挑件必然 0 件（本次截图就是这个）。
-        //   先做一次**清单↔货架一致性**校验，不符就丢弃重算。
-        val qFit = shopQuota
-        if (qFit != null && !shopPlan.quotaFitsShelf(sh, qFit)) {
-            AppState.addLog(
-                "商店：清单 $qFit 与当前货架不符（货架=${shopPlan.shelfKindsBrief(sh)}）→ 丢弃清单，重新决策",
+        val picked: List<JSONObject>
+        val desc: String
+        var freshQuota = false
+        if (shopPolicyV2 != null) {
+            val shelfSig = ShopPolicyV2.shelfFingerprint(sh)
+            if (shopV2PlanKey != qkey || shopV2ShelfSig != shelfSig) {
+                shopV2PlanKey = qkey
+                shopV2ShelfSig = shelfSig
+                shopV2Plan = null
+                shopHaltDiag = null
+                shopHaltLogAt = 0L
+            }
+            val curV2 = shopV2Plan
+            if (curV2 != null && !v2PlanFitsShelf(items, curV2)) {
+                AppState.addLog(
+                    "商店（可选策略）：清单（剩 ${curV2.total()} 件）与当前货架不符（货架=${shopPlan.shelfKindsBrief(sh)}）→ 丢弃清单，重新决策",
+                )
+                shopV2Plan = null
+            }
+
+            fun runV2AndCache(): ShopV2CachedPlan? {
+                val res = shopPolicyV2.planWithSession(
+                    ShopPolicyInput(
+                        snapshot = sh,
+                        area = area ?: -1,
+                        refreshesUsed = shopRefreshCount,
+                        relicCtx = relicCtx,
+                        charaCtx = charaCtx,
+                    ),
+                )
+                if (res.terminal == ShopPolicyTerminal.HALT) {
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (res.diag != shopHaltDiag || nowMs - shopHaltLogAt >= 10_000L) {
+                        shopHaltDiag = res.diag
+                        shopHaltLogAt = nowMs
+                        AppState.addLog("[!] 商店（可选策略）：HALT → ${res.diag}（不买、不刷、不关店，留人工处理）")
+                    }
+                    shopV2Plan = null
+                    return null
+                }
+                shopHaltDiag = null
+                shopHaltLogAt = 0L
+                val counts = LinkedHashMap<Pair<String, Int>, Int>()
+                for (p in res.purchases) {
+                    val rid = p.item.opt("rewardId")?.toString() ?: ""
+                    val price = (p.item.opt("price") as? Number)?.toInt() ?: 0
+                    val k = rid to price
+                    counts[k] = (counts[k] ?: 0) + 1
+                }
+                return ShopV2CachedPlan(
+                    remaining = counts,
+                    terminal = res.terminal,
+                    refresh = res.refresh,
+                    diag = res.diag,
+                    oneStar = res.oneStar,
+                    twoStar = res.twoStar,
+                    threeStar = res.threeStar,
+                    imprint = res.imprint,
+                    candidateCount = res.candidateCount,
+                ).also { shopV2Plan = it }
+            }
+
+            if (shopV2Plan == null) {
+                runV2AndCache() ?: return
+                freshQuota = true
+            }
+            val coinNow = (sh.opt("coin") as? Number)?.toInt() ?: 0
+            var planNow = shopV2Plan ?: return
+            var matched = pickByV2Plan(items, planNow)
+            if (planNow.total() > 0 && matched.none { ((it.opt("price") as? Number)?.toInt() ?: 0) <= coinNow }) {
+                AppState.addLog("商店（可选策略）：清单余项均买不起（金币=$coinNow）→ 丢弃清单，按当前金币重算")
+                shopV2Plan = null
+                planNow = runV2AndCache() ?: return
+                freshQuota = true
+                matched = pickByV2Plan(items, planNow)
+            }
+            picked = matched
+            desc = "策略=预留+终局穷举 金币=$coinNow 候选=${planNow.candidateCount} ${planNow.summary()}｜${planNow.diag}"
+        } else {
+            if (shopQuotaKey != qkey) { shopQuotaKey = qkey; shopQuota = null }
+            val qFit = shopQuota
+            if (qFit != null && !shopPlan.quotaFitsShelf(sh, qFit)) {
+                AppState.addLog(
+                    "商店：清单 $qFit 与当前货架不符（货架=${shopPlan.shelfKindsBrief(sh)}）→ 丢弃清单，重新决策",
+                )
+                shopQuota = null
+            }
+            val plan0 = shopPlan.shopPlan(
+                area, sh, done = shopRefreshCount, relicCtx = relicCtx, quota = shopQuota,
             )
-            shopQuota = null
-        }
-        val plan0 = shopPlan.shopPlan(
-            area, sh, done = shopRefreshCount, relicCtx = relicCtx, quota = shopQuota,
-        )
-        var picked = plan0.first
-        var desc = plan0.second
-        // ★2026-11-10（用户反馈：清单只要 3★、金币差一点 ⇒ 一件不买）：
-        //   清单是**进店/刷新时**按当时金币算的；之后买别的/刷新扣钱，金币只会变少。
-        //   若清单里的件到这一轮**一件都买不起**（`pickByQuota` 全跳过），就地丢弃清单、
-        //   按**当前金币**重算一次（DP 有预算约束，会改买 1★/印记/2★）。
-        //   原来没有这道兜底：清单非空 ⇒ 不走"空清单中毒"那段 ⇒ 直接关店（日志 `1★0 2★0 3★1` + `0/0 件`）。
-        val q0 = shopQuota
-        if (picked.isEmpty() && q0 != null && q0.total() > 0) {
-            val c0 = (sh.opt("coin") as? Number)?.toInt() ?: 0
-            AppState.addLog("商店：清单 $q0 一件都买不起（金币=$c0）→ 丢弃清单，按当前金币重算")
-            shopQuota = null
-            val p2 = shopPlan.shopPlan(
-                area, sh, done = shopRefreshCount, relicCtx = relicCtx, quota = null,
-            )
-            picked = p2.first
-            desc = p2.second
+            var pickedDefault = plan0.first
+            var descDefault = plan0.second
+            val q0 = shopQuota
+            if (pickedDefault.isEmpty() && q0 != null && q0.total() > 0) {
+                val c0 = (sh.opt("coin") as? Number)?.toInt() ?: 0
+                AppState.addLog("商店：清单 $q0 一件都买不起（金币=$c0）→ 丢弃清单，按当前金币重算")
+                shopQuota = null
+                val p2 = shopPlan.shopPlan(
+                    area, sh, done = shopRefreshCount, relicCtx = relicCtx, quota = null,
+                )
+                pickedDefault = p2.first
+                descDefault = p2.second
+            }
+            picked = pickedDefault
+            desc = descDefault
         }
         // ★★2026-11-08 排障（用户反馈 0.6.6："3 层商店 1.2 万金币却没买遗物/印记"）：
-        //   把"决定买不买"的**输入**全打出来 —— 以后这类"钱够却不买"能一眼定位是
+        //   **"决定买不买"的输入**全打出来 —— 以后这类"钱够却不买"能一眼定位是
         //   ① 商品没识别出品类（kind=?）② 不在货架 ③ DP 没启用 ④ 清单是空的。
         if (n == 1) {
             val brief = items.joinToString(" ") { it0 ->
@@ -4682,7 +4890,8 @@ object MazeLoop {
                     (if ((Py.num(it0, "availability")?.toInt() ?: -1) != 1) "(不在货架)" else "")
             }
             AppState.addLog(
-                "商店：进店快照 dp=${shopPlan.dpEnabled(area)} 清单=${if (shopQuota == null) "无(将重算)" else "有"}" +
+                "商店：进店快照 ${if (shopPolicyV2 != null) "策略=可选V2" else "dp=${shopPlan.dpEnabled(area)}"}" +
+                    " 清单=${if ((shopPolicyV2 == null && shopQuota == null) || (shopPolicyV2 != null && freshQuota)) "新算" else "有"}" +
                     " 金币=${coinRead ?: -1} items=${items.size}" +
                     " slots=${sh.optJSONArray("slots")?.length() ?: -1}" +
                     " 本地done=$shopRefreshCount 游戏resetCount=${sh.opt("resetCount")}" +
@@ -4722,8 +4931,7 @@ object MazeLoop {
                 }
             }
         }
-        var freshQuota = false
-        if (shopQuota == null && shopPlan.dpEnabled(area)) {
+        if (shopPolicyV2 == null && shopQuota == null && shopPlan.dpEnabled(area)) {
             // 刚跑完 DP → 取走新清单，后续每轮按它买
             val qNew = shopPlan.takeQuota()
             // ★★2026-11-08 **防"空清单中毒"**：空清单 + 货架上有候选 = **自相矛盾**
@@ -4753,14 +4961,19 @@ object MazeLoop {
             freshQuota = shopQuota != null
             // ★全货架诊断：每件标 已售/不在货架/✓买/✗不买 —— "某件为什么没买" 一眼可判
             shopQuota?.let { AppState.addLog("商店：本次清单 $it${shopPlan.shelfBrief(sh, picked)}") }
+        } else if (shopPolicyV2 != null && freshQuota) {
+            shopV2Plan?.let { v2 ->
+                AppState.addLog("商店（可选策略）：本次清单 ${v2.summary()}${shopPlan.shelfBrief(sh, picked)}")
+            }
         }
         // （"货架为空"的检查已于 2026-11-08 移到跑 DP **之前**，见上面。）
-        if (n == 1 || n % 20 == 0) {
+        if (n == 1 || n % 20 == 0 || (shopPolicyV2 != null && freshQuota)) {
             // ★`desc` 与 PC 逐字一致（对拍测试守着），末尾这两段是给**人**看的可读口径
             //   （2026-10-17 用户："买完余=-2620 —— 日志修一下"：原来那个数会算上买不起的件）
             val coin0 = (sh.opt("coin") as? Number)?.toInt() ?: 0
             AppState.addLog(
-                "商店：$desc${shopPlan.buyPlanBrief(picked, coin0)}" +
+                if (shopPolicyV2 != null) "商店：$desc"
+                else "商店：$desc${shopPlan.buyPlanBrief(picked, coin0)}" +
                     (if (shopPlan.dpEnabled(area)) shopPlan.dpBrief(shopQuota) else ""),
             )
         }
@@ -4856,16 +5069,19 @@ object MazeLoop {
             // ★悬浮窗（2026-10-17 用户："购买 2星（五角星标志）xxx（遗物名字）"；印记不读出具体名 → "购买随机印记"）
             val buyRid = tgt.opt("rewardId")
             val buyKind = shopPlan.shopItemKind(buyRid).first
+            val namedUid = if (buyKind == "其他") charaPick?.resolveShopUnitId(tgt) else null
+            val buyKindLabel = if (namedUid != null) charaPick?.uname(namedUid)?.takeIf { it != "?" } ?: buyKind else buyKind
             OverlayStatus.setState(
                 if (buyKind.endsWith("印记")) "购买随机印记"
-                else "购买 " + relicPick.relicLabel(buyRid),
+                else "购买 " + relicPick.relicLabel(buyRid).ifBlank { buyKindLabel },
             )
             // ★本店买过 ⇒ 之后"金币=0"是正常值（刚花光），[SHOP_COIN_WAIT_MS] 的重读规则对它失效
             shopBought = true
             shopRelicCtx = null      // ★持有遗物变了 ⇒ 下一轮重算"同级遗物序"（dot/吸血/守备的动态项）
+            shopCharaCtx = null
             // ★**不在这里扣清单**（2026-11-02）：只记下"刚点了这一件"，下一轮读回货架核对到账才扣。
             //   否则一旦点击没生效（坐标被挡/动画期间/商品被抢），清单已少一件 ⇒ 那件永远不买了。
-            shopPendKind = buyKind
+            shopPendKind = buyKindLabel
             shopPendGi = gi
             shopPendRetry = 0
             // 记下"点击前"的快照：到账确认要用它比（金币 / 同款件数），见 [shopPendKind] 上方说明
@@ -4903,7 +5119,34 @@ object MazeLoop {
         // ② 没可买的了 → 刷新或关闭（换店归零已提到 shopPlan 之前，这里不再重复）
         // q1（刷出≥1个1★概率）Kotlin 暂无 shop_pool_stats 探针 → 传 null（=不拦，与 PC q1 未知同款）
         // ★「该不该刷」只看读数（DP 结论 + 游戏剩余次数 + 金币）—— **点击成败不影响这个决策**
-        val rd = shopPlan.refreshDecision(area, sh, shopRefreshCount, null)
+        val rd = if (shopPolicyV2 != null) {
+            val v2 = shopV2Plan ?: return
+            if (v2.terminal == ShopPolicyTerminal.REPLAN) {
+                shopV2Plan = null
+                return
+            }
+            val remaining = shopPlan.remainingRefresh(area, sh, shopRefreshCount)
+            val cost = Py.num(sh, "rerollCost")?.toInt() ?: 0
+            val left = Py.num(sh, "resettable")?.toInt()
+            val want = v2.terminal == ShopPolicyTerminal.REFRESH && v2.refresh
+            val can = remaining > 0 && cost != 0 && coin >= cost && (left == null || left > 0)
+            val why = when {
+                !want -> v2.diag
+                cost == 0 -> "无刷新按钮"
+                remaining <= 0 -> "可选策略：本店刷新次数已用完"
+                coin < cost -> "刷不起（金币 $coin < 费 $cost）"
+                left != null && left <= 0 -> "游戏已无可刷次数"
+                else -> ""
+            }
+            ShopPlan.RefreshDecision(
+                refresh = can && want,
+                need = null,
+                why = why,
+                detail = "可选策略刷新评估：剩余=$remaining 余额=$coin 费=$cost 建议=${if (want) "刷" else "不刷"}",
+            )
+        } else {
+            shopPlan.refreshDecision(area, sh, shopRefreshCount, null)
+        }
         if (n == 1 || n % 20 == 0) AppState.addLog("商店：${if (rd.refresh) "决定刷新" else "不刷新：${rd.why}"}")
         if (rd.refresh) {
             val rb = sh.optJSONObject("rerollBtn")
@@ -4935,6 +5178,7 @@ object MazeLoop {
                     shopRefreshCount++
                     shopRefreshAt = SystemClock.elapsedRealtime()   // ★刷新后空货架宽限（见 [SHOP_REFRESH_SETTLE_MS]）
                     // 刷新后货架全新 ⇒ 待确认件/清单都作废（清单 key 里带 shopRefreshCount，下轮会重算）
+                    shopV2Plan = null; shopV2ShelfSig = null
                     shopPendKind = null; shopPendGi = -1; shopPendRetry = 0
                     shopBuyStep = 0; shopBuyAt = 0L      // 刷新即换货架 ⇒ 购买子链作废
                 } else {
@@ -4980,10 +5224,10 @@ object MazeLoop {
         if (shopBuyStep < 3) return
         val cost = if (shopBuyAt > 0) SystemClock.elapsedRealtime() - shopBuyAt else 0L
         val kind = shopPendKind ?: "?"
-        shopQuota?.consume(kind)
+        consumeActiveShopPlan(kind)
         AppState.addLog(
             "商店：✔ 买到 $kind（#${shopPendGi} ${shopPendRid}）$reason，${cost}ms" +
-                (shopQuota?.let { "；清单剩 $it" } ?: ""),
+                activePlanRemainSuffix(),
         )
         shopChkKind = kind; shopChkPrice = shopPendPrice; shopChkCoin = shopPendCoinBefore
         shopBuyStep = 0; shopPendKind = null; shopPendGi = -1; shopPendRetry = 0

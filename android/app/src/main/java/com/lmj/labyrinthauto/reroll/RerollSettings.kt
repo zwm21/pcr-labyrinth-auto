@@ -351,6 +351,31 @@ object RerollSettings {
     fun loadShopUseDp(context: Context): Boolean =
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean("shopUseDp", true)
 
+    /** 商店决策策略（变更后下一局生效；默认维持现有 ShopPlan + ShopDp）。 */
+    enum class ShopStrategy(val key: String, val cn: String) {
+        EXACT_DP("dp", "精确 DP"),
+        RESERVE_EXHAUSTIVE("reserve_exhaustive", "预留 + 终局穷举"),
+        ;
+
+        companion object {
+            fun fromKey(key: String?): ShopStrategy =
+                entries.firstOrNull { it.key == key } ?: EXACT_DP
+        }
+    }
+
+    private const val KEY_SHOP_STRATEGY = "shopStrategy"
+
+    fun loadShopStrategy(context: Context): ShopStrategy =
+        ShopStrategy.fromKey(
+            context.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_SHOP_STRATEGY, null),
+        )
+
+    fun saveShopStrategy(context: Context, strategy: ShopStrategy) {
+        context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SHOP_STRATEGY, strategy.key)
+            .apply()
+    }
+
     // ───────────────── ★凹分模式（2026-11-01 用户需求）─────────────────
     // 目的：监测最终分数，主动放弃那些分数不够的局。
     // 检测点只有一处 —— **5 层 Boss 之前的商店（节点 50701）购物之后**：5 层 Boss 本身分数固定，

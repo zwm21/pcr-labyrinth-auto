@@ -1270,31 +1270,10 @@ private fun StrategyTab() {
         item {
             RelicRuleCard(context)
         }
-        // ★「商店购买」卡（2026-11-03 用户）：买什么、买几件、刷不刷全部由内置换算法算，
-        //   **没有任何可调项** —— 所以这里既不摆开关也不摆下拉框，展开只有一段说明 + 算法文档链接。
-        //   卡片保持可展开/收起（而不是像以前那样标"未开放"）：它不是没做，是做了但不需要人来调。
+        // ★「商店购买」卡：默认走精确 DP，可选「预留 + 终局穷举」（变更下一局生效）。
         item {
-            StrategyCard("商店购买（内置算法）") {
-                Text(
-                    "买什么、买几件、买完要不要刷新，都由内置算法自动决定：每次进店或刷新之后，" +
-                        "按当时的货架、金币与剩余刷新次数算出一张购买清单，再照单购买。" +
-                        "3 层与 5 层使用该算法，4 层仍按基础规则 —— 此处没有可调项。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    "查看算法说明（模型与推导）",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(SHOP_ALGO_URL))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }
-                    },
-                )
+            StrategyCard("商店购买") {
+                ShopSettingsCard(context)
             }
         }
         item {
@@ -2389,6 +2368,42 @@ private fun TapProbeCard(context: Context) {
                 )
             }
         }
+    }
+}
+
+/** ★策略页「商店购买」：选择商店购买算法（默认精确 DP，可选预留 + 终局穷举；下一局生效）。 */
+@Composable
+private fun ShopSettingsCard(context: Context) {
+    var strategy by remember { mutableStateOf(RerollSettings.loadShopStrategy(context)) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        MethodRow(
+            title = "商店购买策略",
+            desc = when (strategy) {
+                RerollSettings.ShopStrategy.EXACT_DP ->
+                    "精确 DP（默认）：3/5 层结合离线曲线枚举最优子集与刷新，4 层走基础顺序；变更下一局生效。"
+                RerollSettings.ShopStrategy.RESERVE_EXHAUSTIVE ->
+                    "预留 + 终局穷举：1★先买、固定刷新预留与买光期望比较、终局 2^n 穷举，4 层按进店余额目标购人；变更下一局生效。"
+            },
+            options = RerollSettings.ShopStrategy.entries.map { it.key to it.cn },
+            selected = strategy.key,
+        ) { picked ->
+            val next = RerollSettings.ShopStrategy.fromKey(picked)
+            strategy = next
+            RerollSettings.saveShopStrategy(context, next)
+        }
+        Text(
+            "查看算法说明（模型与推导）",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.clickable {
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(SHOP_ALGO_URL))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            },
+        )
     }
 }
 

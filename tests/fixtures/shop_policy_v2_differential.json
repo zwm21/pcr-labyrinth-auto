@@ -1,0 +1,1476 @@
+{"cases": [
+  {
+    "name": "area3_sequence_14000",
+    "steps": [
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 13005,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 13001,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 13002,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 14000
+          }
+        },
+        "expect": {
+          "slots": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "threeStar": 0,
+          "oneStar": 3,
+          "imprint": 1,
+          "refresh": true,
+          "twoStar": 0,
+          "candidateCount": 6
+        }
+      },
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 1,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 13005,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23005,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 13001,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 8750
+          }
+        },
+        "expect": {
+          "slots": [
+            0,
+            2,
+            3
+          ],
+          "threeStar": 0,
+          "oneStar": 2,
+          "imprint": 1,
+          "refresh": true,
+          "twoStar": 0,
+          "candidateCount": 6
+        }
+      },
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 2,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 13005,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 13001,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23001,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31004000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 4550
+          }
+        },
+        "expect": {
+          "slots": [
+            0,
+            1,
+            3,
+            4
+          ],
+          "threeStar": 0,
+          "oneStar": 2,
+          "imprint": 2,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 6
+        }
+      }
+    ]
+  },
+  {
+    "name": "area3_sequence_9700_derived_base",
+    "steps": [
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 23005,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23001,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23002,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 9700
+          }
+        },
+        "expect": {
+          "slots": [],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": true,
+          "twoStar": 0,
+          "candidateCount": 6
+        }
+      },
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 1,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 23005,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23001,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23002,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 9400
+          }
+        },
+        "expect": {
+          "slots": [
+            3,
+            4,
+            5
+          ],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 3,
+          "refresh": true,
+          "twoStar": 0,
+          "candidateCount": 6
+        }
+      },
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 2,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 13005,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 13001,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23001,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 6100
+          }
+        },
+        "expect": {
+          "slots": [
+            0,
+            1,
+            3,
+            4,
+            5
+          ],
+          "threeStar": 0,
+          "oneStar": 2,
+          "imprint": 3,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 6
+        }
+      }
+    ]
+  },
+  {
+    "name": "buyout_vs_refresh_boundary",
+    "steps": [
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 1,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 13005,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 13001,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 13002,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 2750
+          }
+        },
+        "expect": {
+          "slots": [
+            3,
+            4,
+            5
+          ],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 3,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 3
+        }
+      },
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 1,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 13005,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 13001,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 13002,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 3250
+          }
+        },
+        "expect": {
+          "slots": [
+            3,
+            4,
+            5
+          ],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 3,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 3
+        }
+      },
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 1,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 13005,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 13001,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 13002,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 3300
+          }
+        },
+        "expect": {
+          "slots": [],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": true,
+          "twoStar": 0,
+          "candidateCount": 3
+        }
+      },
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 1,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 13005,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 13001,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 13002,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 24001,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 2500
+          }
+        },
+        "expect": {
+          "slots": [],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": true,
+          "twoStar": 0,
+          "candidateCount": 1
+        }
+      }
+    ]
+  },
+  {
+    "name": "area5_refresh_with_purchases",
+    "steps": [
+      {
+        "input": {
+          "area": 5,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 23005,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 11001000,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 13001,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 13002,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              }
+            ],
+            "coin": 11870
+          }
+        },
+        "expect": {
+          "slots": [0],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": true,
+          "twoStar": 1,
+          "candidateCount": 2
+        }
+      },
+      {
+        "input": {
+          "area": 5,
+          "refreshesUsed": 1,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 23001,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23002,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 11002000,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31004000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 14001,
+                "price": 1350,
+                "isSold": true,
+                "availability": 1
+              }
+            ],
+            "coin": 8420
+          }
+        },
+        "expect": {
+          "slots": [0],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": true,
+          "twoStar": 1,
+          "candidateCount": 3
+        }
+      }
+    ]
+  },
+  {
+    "name": "exhaustive_samples",
+    "steps": [
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 2,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 23005,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23001,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23002,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 4160
+          }
+        },
+        "expect": {
+          "slots": [
+            0,
+            3,
+            4
+          ],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 2,
+          "refresh": false,
+          "twoStar": 1,
+          "candidateCount": 6
+        }
+      },
+      {
+        "input": {
+          "area": 5,
+          "refreshesUsed": 2,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 13005,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 13001,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23005,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 11001000,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 5750
+          }
+        },
+        "expect": {
+          "slots": [
+            0,
+            1,
+            2,
+            4
+          ],
+          "threeStar": 0,
+          "oneStar": 2,
+          "imprint": 1,
+          "refresh": false,
+          "twoStar": 1,
+          "candidateCount": 6
+        }
+      },
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 2,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 23005,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 23001,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 3000
+          }
+        },
+        "expect": {
+          "slots": [
+            2,
+            3,
+            4
+          ],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 3,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 5
+        }
+      },
+      {
+        "input": {
+          "area": 3,
+          "refreshesUsed": 2,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31004000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31004000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31003000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31004000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 90000
+          }
+        },
+        "expect": {
+          "slots": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16
+          ],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 17,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 17
+        }
+      }
+    ]
+  },
+  {
+    "name": "area4_session_lifecycle",
+    "steps": [
+      {
+        "input": {
+          "area": 4,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 11001000,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006,
+                "price": 2850,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 13500
+          }
+        },
+        "expect": {
+          "slots": [0],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 1,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 4
+        }
+      },
+      {
+        "input": {
+          "area": 4,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [],
+            "coin": 13500
+          }
+        },
+        "expect": {
+          "slots": [],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 0
+        }
+      },
+      {
+        "input": {
+          "area": 4,
+          "refreshesUsed": 0,
+          "snapshot": {"items": [
+            {
+              "rewardId": 31005000,
+              "price": 900,
+              "isSold": false,
+              "availability": 1
+            },
+            {
+              "rewardId": 31005000,
+              "price": 900,
+              "isSold": false,
+              "availability": 1
+            },
+            {
+              "rewardId": 11001000,
+              "price": 2100,
+              "isSold": false,
+              "availability": 1
+            },
+            {
+              "rewardId": 31006,
+              "price": 2850,
+              "isSold": false,
+              "availability": 1
+            }
+          ]}
+        },
+        "expect": {
+          "slots": [],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 0
+        }
+      },
+      {
+        "input": {
+          "area": 4,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 11001000,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006,
+                "price": 2850,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 12600
+          }
+        },
+        "expect": {
+          "slots": [1],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 1,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 3
+        }
+      },
+      {
+        "input": {
+          "area": 4,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 11001000,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006,
+                "price": 2850,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 11700
+          }
+        },
+        "expect": {
+          "slots": [],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 2
+        }
+      },
+      {
+        "input": {
+          "area": 4,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 11001000,
+                "price": 2100,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006,
+                "price": 2850,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 11700
+          }
+        },
+        "expect": {
+          "slots": [],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 2
+        }
+      },
+      {
+        "input": {
+          "area": 2,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 13005,
+                "price": 1350,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31001000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 9000
+          }
+        },
+        "expect": {
+          "slots": [0],
+          "threeStar": 0,
+          "oneStar": 1,
+          "imprint": 0,
+          "refresh": true,
+          "twoStar": 0,
+          "candidateCount": 2
+        }
+      },
+      {
+        "input": {
+          "area": 4,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006,
+                "price": 2850,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 9000
+          }
+        },
+        "expect": {
+          "slots": [],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 2
+        }
+      }
+    ]
+  },
+  {
+    "name": "area4_sold_choice_counts_toward_target",
+    "steps": [
+      {
+        "input": {
+          "area": 4,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 11001000,
+                "price": 2100,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006,
+                "price": 2850,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 13500
+          }
+        },
+        "expect": {
+          "slots": [1],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 1,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 3
+        }
+      },
+      {
+        "input": {
+          "area": 4,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 11001000,
+                "price": 2100,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": false,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006,
+                "price": 2850,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 12600
+          }
+        },
+        "expect": {
+          "slots": [2],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 1,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 2
+        }
+      },
+      {
+        "input": {
+          "area": 4,
+          "refreshesUsed": 0,
+          "snapshot": {
+            "items": [
+              {
+                "rewardId": 11001000,
+                "price": 2100,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31005000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31002000,
+                "price": 900,
+                "isSold": true,
+                "availability": 1
+              },
+              {
+                "rewardId": 31006,
+                "price": 2850,
+                "isSold": false,
+                "availability": 1
+              }
+            ],
+            "coin": 12600
+          }
+        },
+        "expect": {
+          "slots": [],
+          "threeStar": 0,
+          "oneStar": 0,
+          "imprint": 0,
+          "refresh": false,
+          "twoStar": 0,
+          "candidateCount": 1
+        }
+      }
+    ]
+  }
+]}
