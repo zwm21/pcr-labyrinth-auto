@@ -31,12 +31,12 @@ import kotlinx.coroutines.delay
  */
 object InGameRestart {
 
-    /** 看得到导航条（footer 含 `ButtonMenu`）的页面（eViewId）。MENU(77) 本身也有 footer（进入后还能再点） */
-    private val FOOTER_VIEWS = setOf(5, 20, 47, 77, 259)
-
-    private const val VIEW_MENU = 77
-    private const val VIEW_SPLASH = 1
-    private const val VIEW_TITLE = 2
+    private fun isFooterView(vid: Int): Boolean =
+        vid == Navigator.VIEW_HOME ||
+            vid == Navigator.VIEW_QUEST_TOP ||
+            vid == Navigator.VIEW_STORY_TOP ||
+            vid == Navigator.VIEW_MENU ||
+            vid == Navigator.TARGET_VIEW
 
     /** 确认框（`DialogCommonSmall`）弹出/转场的单步等待上限 */
     private const val STEP_WAIT_MS = 12_000L
@@ -94,22 +94,22 @@ object InGameRestart {
         // ★已经在 SPLASH(1)/TITLE(2)（上次回标题的转场还没走完、或刚冷启动停在标题页）
         //   ⇒ 目标已达，**直接返回成功**，不再杀进程重开（2026-11-24 省一轮黑屏，总时间更短）。
         //   上层拿到 true 会跳过 kill/launch，直接 reroll + Navigator 点屏幕登录，语义正确。
-        if (vid == VIEW_SPLASH || vid == VIEW_TITLE) {
+        if (vid == Navigator.VIEW_SPLASH || vid == Navigator.VIEW_TITLE) {
             AppState.addLog("游戏内重启：已在 ${Navigator.viewLabel(vid)}（标题页/转场中）→ 无需回标题，直接继续")
             return true
         }
-        if (vid !in FOOTER_VIEWS) {
+        if (!isFooterView(vid)) {
             AppState.addLog("游戏内重启：当前页 ${Navigator.viewLabel(vid)} 看不到导航条 → 走不了 UI 链")
             return false
         }
 
-        // ② 主菜单（footer 右下 ButtonMenu → MENU(77)）
+        // ② 主菜单（footer 右下 ButtonMenu → MENU）
         val r1 = pressStep("^ButtonMenu$")
         if (r1?.optBoolean("ok") != true) {
             AppState.addLog("游戏内重启：ButtonMenu 直调没成（${r1?.optString("err") ?: "无响应"}）")
             return false
         }
-        if (!waitViewIn(setOf(VIEW_MENU), STEP_WAIT_MS)) {
+        if (!waitViewIn(setOf(Navigator.VIEW_MENU), STEP_WAIT_MS)) {
             AppState.addLog("游戏内重启：点了主菜单但 ${STEP_WAIT_MS / 1000}s 内没到 MENU 页（现在 ${Navigator.viewLabel(AgentApi.viewId())}）")
             return false
         }
@@ -135,7 +135,7 @@ object InGameRestart {
         //   确认后那 6~9s 转场是纯客户端演出，reroll 是纯 API 调用，两者并行，能省整段转场时间。
         //   点屏幕加速交给后面 Navigator（它本来就在 SPLASH/TITLE 点中心）。
         //   ⚠认不出转场（停在 77/确认框没关）仍算失败 → 回退杀进程。
-        if (!waitViewIn(setOf(VIEW_SPLASH, VIEW_TITLE), TITLE_WAIT_MS)) {
+        if (!waitViewIn(setOf(Navigator.VIEW_SPLASH, Navigator.VIEW_TITLE), TITLE_WAIT_MS)) {
             AppState.addLog("游戏内重启：确认后 ${TITLE_WAIT_MS / 1000}s 内转场没启动（现在 ${Navigator.viewLabel(AgentApi.viewId())}）")
             return false
         }
@@ -251,7 +251,7 @@ object InGameRestart {
         var said = false
         repeat(CONVERGE_ROUNDS) { round ->
             val vid = AgentApi.viewId()
-            if (vid == 259) {
+            if (vid == Navigator.TARGET_VIEW) {
                 val ms = android.os.SystemClock.elapsedRealtime() - t0
                 AppState.addLog(
                     "撤退（游戏内）：已回黎明界 top（进程没动${if (round == 0) "" else "，收敛 $round 步"}，本次 ${ms}ms）",
@@ -288,12 +288,12 @@ object InGameRestart {
                     AppState.addLog("撤退（游戏内）：顶层是未识别的通用弹窗（$top）→ 不猜，回退")
                     return false
                 }
-                vid == 264 -> {
+                vid == Navigator.DONE_VIEW -> {
                     // 裸地图：HUD 撤退（与预览页同一条链、同一个按钮，真撤退）
                     if (!retreatViaHud()) return false
                     settleMs = 0L
                 }
-                vid in 260..265 -> {
+                vid in Navigator.LAB_MENU_VIEWS -> {
                     val r = pressStep("^btn_back$")
                     if (r?.optBoolean("ok") != true) {
                         AppState.addLog("撤退（游戏内）：迷宫页返回键直调没成（${r?.optString("err") ?: "无响应"}）→ 回退")
@@ -308,7 +308,7 @@ object InGameRestart {
             // 已确认到 259 的分支：下一轮开头读一次现场（≈30ms）就收敛；其余给转场留时间
             if (settleMs > 0) delay(settleMs)
         }
-        AppState.addLog("撤退（游戏内）：$CONVERGE_ROUNDS 轮没收敛到 259（现在 ${Navigator.viewLabel(AgentApi.viewId())}）→ 回退")
+        AppState.addLog("撤退（游戏内）：$CONVERGE_ROUNDS 轮没收敛到 ${Navigator.TARGET_VIEW}（现在 ${Navigator.viewLabel(AgentApi.viewId())}）→ 回退")
         return false
     }
 
@@ -367,9 +367,9 @@ object InGameRestart {
             return false
         }
         // ★这条与「已回 259」的时间差 = 纯游戏转场（不是我们的等待）
-        AppState.addLog("撤退（游戏内）：确认已点，等转场回 259")
-        if (!waitViewIn(setOf(259), TOP_WAIT_MS)) {
-            AppState.addLog("撤退（游戏内）：HUD 撤退后 ${TOP_WAIT_MS / 1000}s 没回 259（现在 ${Navigator.viewLabel(AgentApi.viewId())}）→ 回退")
+        AppState.addLog("撤退（游戏内）：确认已点，等转场回 ${Navigator.TARGET_VIEW}")
+        if (!waitViewIn(setOf(Navigator.TARGET_VIEW), TOP_WAIT_MS)) {
+            AppState.addLog("撤退（游戏内）：HUD 撤退后 ${TOP_WAIT_MS / 1000}s 没回 ${Navigator.TARGET_VIEW}（现在 ${Navigator.viewLabel(AgentApi.viewId())}）→ 回退")
             return false
         }
         return true
@@ -401,7 +401,7 @@ object InGameRestart {
         val t0 = android.os.SystemClock.elapsedRealtime()
         var confirmed = false
         while (android.os.SystemClock.elapsedRealtime() - t0 < 4_000L && !confirmed) {
-            if (AgentApi.viewId() == 259) break
+            if (AgentApi.viewId() == Navigator.TARGET_VIEW) break
             val sig = AgentApi.uiSig()
             if (sig?.optString("top").orEmpty().startsWith("DialogCommonSmall")) {
                 pressStepWait("^TwoButtonRight$", "dialog")
@@ -409,8 +409,8 @@ object InGameRestart {
             }
             delay(POLL_MS)
         }
-        if (!waitViewIn(setOf(259), TOP_WAIT_MS)) {
-            AppState.addLog("撤退（游戏内）：失败页撤退后 ${TOP_WAIT_MS / 1000}s 没回 259（现在 ${Navigator.viewLabel(AgentApi.viewId())}）→ 回退")
+        if (!waitViewIn(setOf(Navigator.TARGET_VIEW), TOP_WAIT_MS)) {
+            AppState.addLog("撤退（游戏内）：失败页撤退后 ${TOP_WAIT_MS / 1000}s 没回 ${Navigator.TARGET_VIEW}（现在 ${Navigator.viewLabel(AgentApi.viewId())}）→ 回退")
             return false
         }
         return true

@@ -32,7 +32,7 @@ object Route {
 
     /** PC `LAB_BLOCK_TYPE`(344)：块类型 → 名字（仅日志可读性） */
     val LAB_BLOCK_TYPE: Map<Int, String> =
-        mapOf(1 to "NONE", 2 to "NORMAL", 3 to "HARD", 4 to "TICKET", 5 to "EVENT", 6 to "RELIC", 7 to "SHOP", 8 to "BOSS")
+        mapOf(1 to "NONE", 2 to "NORMAL", 3 to "HARD", 4 to "TICKET", 5 to "EVENT", 6 to "RELIC", 7 to "SHOP", 8 to "BOSS", 9 to "HELL")
 
     /** PC `MAZE_TARGET_PREFER`(343)：前进节点类型优先级（越靠前越优先） */
     val MAZE_TARGET_PREFER: List<Int> = listOf(6, 7, 5, 2, 4, 3, 8, 1)

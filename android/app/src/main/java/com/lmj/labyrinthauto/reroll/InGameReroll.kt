@@ -308,7 +308,7 @@ object InGameReroll {
                     //   这一发不是"刷开局失败"，是被搅了 ⇒ 不能算掉计划里的一次。
                     restarts++
                     AppState.addLog(
-                        "局内刷开局·第 $i 次：没落 264 / 提交结果不确定 → 杀掉游戏重开本轮" +
+                        "局内刷开局·第 $i 次：没落 ${Navigator.DONE_VIEW} / 提交结果不确定 → 杀掉游戏重开本轮" +
                             "（连续第 $restarts/$MAX_ROUND_RESTARTS 次，不计次）",
                     )
                     LogFile.raw("ROUND_RESTART", "i=$i n=$restarts")
@@ -507,16 +507,16 @@ bossQuestByArea = j.bossQuestByArea,
         // ★刚到 259 时页面还在过渡，立刻点会被吞（2026-10-19 实测 01:24:19）。
         delay(250)
         val fromTop = Navigator.currentViewId() == Navigator.TARGET_VIEW
-        var vid = 264
-        // 链A：259 点「出发」→ 出口只可能是 263（公会选择）或 264（挑战中直接进图）
+        var vid = Navigator.DONE_VIEW
+        // 链A：LABYRINTH_TOP 点「出发」→ 出口只可能是 LABYRINTH_GUILD_SETTING 或 LABYRINTH_MAP
         if (fromTop) vid = chainStart(input) ?: return false
-        // 链B：263 公会选择 → 出口一定是 264
-        if (vid == 263) {
+        // 链B：公会选择 → 出口一定是 LABYRINTH_MAP
+        if (vid == Navigator.LAB_GUILD_SETTING) {
             if (!chainGuild(input, guildId, difficulty)) return false
-            vid = 264
+            vid = Navigator.DONE_VIEW
         }
-        if (vid != 264) {
-            AppState.addLog("[✗] 进局：本该在 264，实际 viewId=$vid → 失败")
+        if (vid != Navigator.DONE_VIEW) {
+            AppState.addLog("[✗] 进局：本该在 ${Navigator.DONE_VIEW}，实际 viewId=$vid → 失败")
             return false
         }
         // 链C：入场弹窗 → 出口一定是「选人面板就绪」
@@ -551,8 +551,8 @@ bossQuestByArea = j.bossQuestByArea,
         }
         if (pr?.optBoolean("ok") == true) {
             AppState.addLog("局内刷开局：点「出发」（直调 pressStartBtn）")
-            val v = waitView(setOf(263, 264), 4_000L)
-            if (v == 263 || v == 264) {
+            val v = waitView(setOf(Navigator.LAB_GUILD_SETTING, Navigator.DONE_VIEW), 4_000L)
+            if (v == Navigator.LAB_GUILD_SETTING || v == Navigator.DONE_VIEW) {
                 AppState.addLog("局内刷开局：链A（出发）完成 → 出口 viewId=$v")
                 return v
             }
@@ -589,7 +589,7 @@ bossQuestByArea = j.bossQuestByArea,
             b.optInt("y"),
             "出发",
             from = Navigator.TARGET_VIEW,
-            expect = setOf(263, 264),
+            expect = setOf(Navigator.LAB_GUILD_SETTING, Navigator.DONE_VIEW),
             expectTimeoutMs = 4_000L,
             retries = 3,
         )
@@ -614,12 +614,12 @@ bossQuestByArea = j.bossQuestByArea,
         // 不睡固定时间：ensureDifficulty 内部读难度本身就是"等它建好"的轮询
         if (!ensureDifficulty(input, difficulty)) return false
         if (!tapStartConfirm(input)) return false
-        val vid = waitView(setOf(264), 6_000L)
-        if (vid != 264) {
-            AppState.addLog("[✗] 链B 出口不对：确认出发后应在 264，实际 viewId=$vid")
+        val vid = waitView(setOf(Navigator.DONE_VIEW), 6_000L)
+        if (vid != Navigator.DONE_VIEW) {
+            AppState.addLog("[✗] 链B 出口不对：确认出发后应在 ${Navigator.DONE_VIEW}，实际 viewId=$vid")
             return false
         }
-        AppState.addLog("局内刷开局：链B（选公会）完成 → 出口 264")
+        AppState.addLog("局内刷开局：链B（选公会）完成 → 出口 ${Navigator.DONE_VIEW}")
         return true
     }
 
@@ -821,19 +821,15 @@ bossQuestByArea = j.bossQuestByArea,
             c == null || c.optBoolean("closing", false) || c.optString("top").isBlank()
         }
         val closing2 = closing
-        if (!closing2) AppState.addLog("[!] 局内刷开局：确认出发直调后 2.5s 没测到确认框关闭 → 继续等 264")
-        val v = waitView(setOf(264), 6_000L)
-        if (v != 264) {
+        if (!closing2) AppState.addLog("[!] 局内刷开局：确认出发直调后 2.5s 没测到确认框关闭 → 继续等 ${Navigator.DONE_VIEW}")
+        val v = waitView(setOf(Navigator.DONE_VIEW), 6_000L)
+        if (v != Navigator.DONE_VIEW) {
             // ★2026-12-04（用户定）：**只投一次，失败就交给外层杀进程重开本轮**，这里不补投、不探针。
-            //   现场已经抓过一次（12:27、14:12 两次卡的都是同一个样）：
-            //   画面是游戏自己的 `PartsLoad` 加载层，确认框还活着、退场 tween 一次没启动、viewId 一直 263，
-            //   游戏主循环仍在正常走帧、12 分钟也不恢复 ⇒ 客户端自己卡在进图转场上，我们无从下手。
-            //   所以判定只留一句：**9s（2.5+6）没到 264 = 卡死/结果不确定**，一律重开。
-            //   页已经离开 263（比如被打回 259）⇒ 这一发没进图，按普通"进迷宫失败"收摊，不用重开。
-            if (v == 263) submitUncertain = true
+            //   页已经离开公会页（比如被打回 TOP）⇒ 这一发没进图，按普通"进迷宫失败"收摊，不用重开。
+            if (v == Navigator.LAB_GUILD_SETTING) submitUncertain = true
             AppState.addLog(
-                "[✗] 链B 出口不对：确认出发后应在 264，实际 viewId=$v" +
-                    (if (v == 263) "（只投一次、不补投 → 杀进程重开本轮）" else "（页已离开公会页 → 按普通失败收摊）"),
+                "[✗] 链B 出口不对：确认出发后应在 ${Navigator.DONE_VIEW}，实际 viewId=$v" +
+                    (if (v == Navigator.LAB_GUILD_SETTING) "（只投一次、不补投 → 杀进程重开本轮）" else "（页已离开公会页 → 按普通失败收摊）"),
             )
             return false
         }
@@ -841,7 +837,7 @@ bossQuestByArea = j.bossQuestByArea,
             val t = AgentApi.uiSig()?.optString("top").orEmpty()
             t.isNotBlank() && t != "null"
         }
-        if (!hasDlg) AppState.addLog("[!] 局内刷开局：已到 264 但没读到入场确认框 → 交给入场链按现场处理")
+        if (!hasDlg) AppState.addLog("[!] 局内刷开局：已到 ${Navigator.DONE_VIEW} 但没读到入场确认框 → 交给入场链按现场处理")
         return true
     }
 
@@ -856,8 +852,8 @@ bossQuestByArea = j.bossQuestByArea,
             b.optInt("x"),
             b.optInt("y"),
             "确认出发",
-            from = 263,
-            expect = setOf(264),
+            from = Navigator.LAB_GUILD_SETTING,
+            expect = setOf(Navigator.DONE_VIEW),
             dialogClosing = true,
             expectTimeoutMs = 5_000L,
             retries = 3,
@@ -1275,7 +1271,7 @@ bossQuestByArea = j.bossQuestByArea,
         // 先直接读图：子菜单（角色选择/奖励/强化/商店…）是叠在地图上的对话框，地图数据通常还能读
         delay(SETTLE_MS)
         var nodes = waitMap(6_000L)
-        if (nodes == null && vid0 != 264) {
+        if (nodes == null && vid0 != Navigator.DONE_VIEW) {
             // 读不到 → 借**通用的「地图」按钮**回地图页再读一次
             findBtn("MapButton", 3_000L)?.let {
                 input.tap(it.optInt("x"), it.optInt("y"))
@@ -1368,7 +1364,7 @@ bossQuestByArea = j.bossQuestByArea,
                 val r = pressStepWait("^TwoButtonRight$")
                 AppState.addLog(
                     if (r?.optBoolean("ok") == true) "局内刷开局：点「确认」（直调 TwoButtonRight ｜窗=$top2）"
-                    else "[!] 局内刷开局：二重确认直调没成（${r?.optString("err") ?: "无响应"}）→ 继续等 259",
+                    else "[!] 局内刷开局：二重确认直调没成（${r?.optString("err") ?: "无响应"}）→ 继续等 ${Navigator.TARGET_VIEW}",
                 )
                 break
             }
@@ -1839,7 +1835,7 @@ bossQuestByArea = j.bossQuestByArea,
             AppState.addLog("局内刷开局：撤退前现场 = ${sceneName(sc)}（${pageSig()}）")
             when (sc) {
                 Scene.TOP -> {
-                    AppState.addLog("局内刷开局：已经在 259 top，不用撤退")
+                    AppState.addLog("局内刷开局：已经在 ${Navigator.TARGET_VIEW} top，不用撤退")
                     return true
                 }
                 Scene.MAP -> {
@@ -1931,7 +1927,7 @@ bossQuestByArea = j.bossQuestByArea,
             }
             delay(POLL_MS)
         }
-        AppState.addLog("局内刷开局：选人页就地撤退·确认后 12s 没回 259（${pageSig()}）→ 回退旧链")
+        AppState.addLog("局内刷开局：选人页就地撤退·确认后 12s 没回 ${Navigator.TARGET_VIEW}（${pageSig()}）→ 回退旧链")
         return false
     }
 
@@ -1954,14 +1950,14 @@ bossQuestByArea = j.bossQuestByArea,
                 val c = pressStepWait("^TwoButtonRight$")
                 AppState.addLog(
                     if (c?.optBoolean("ok") == true) "局内刷开局：点「确认」（直调 TwoButtonRight）"
-                    else "[!] 局内刷开局：确认直调没成（${c?.optString("err") ?: "无响应"}）→ 继续等 259",
+                    else "[!] 局内刷开局：确认直调没成（${c?.optString("err") ?: "无响应"}）→ 继续等 ${Navigator.TARGET_VIEW}",
                 )
             }
             if (awaitUntil(12_000L) { Navigator.currentViewId() == Navigator.TARGET_VIEW }) {
                 AppState.addLog("局内刷开局：已撤退回到黎明界 top")
                 return true
             }
-            AppState.addLog("[✗] 撤退：直调撤退后 12s 没回 259（${pageSig()}）")
+            AppState.addLog("[✗] 撤退：直调撤退后 12s 没回 ${Navigator.TARGET_VIEW}（${pageSig()}）")
             return false
         }
         return retreatFromMapByTap(input)
@@ -2013,7 +2009,7 @@ bossQuestByArea = j.bossQuestByArea,
             AppState.addLog("局内刷开局：点了确认还在 ${Navigator.currentViewId()} → 重来（第 $t/2 次）")
             confirm = null            // 下一轮重新读坐标（不怕它挪位置）
         }
-        AppState.addLog("[✗] 撤退⑤：点确认后没回到 259（view=${Navigator.currentViewId()}）")
+        AppState.addLog("[✗] 撤退⑤：点确认后没回到 ${Navigator.TARGET_VIEW}（view=${Navigator.currentViewId()}）")
         return false
     }
 
@@ -2021,10 +2017,10 @@ bossQuestByArea = j.bossQuestByArea,
     private enum class Scene { TOP, CHARA_PANEL, MAP, BATTLE, OTHER }
 
     private fun sceneName(s: Scene): String = when (s) {
-        Scene.TOP -> "259 黎明界 top"
-        Scene.CHARA_PANEL -> "264 地图 + 初始选人面板"
-        Scene.MAP -> "264 地图页（无面板）"
-        Scene.BATTLE -> "264 战斗/任务详情面板"
+        Scene.TOP -> "${Navigator.TARGET_VIEW} 黎明界 top"
+        Scene.CHARA_PANEL -> "${Navigator.DONE_VIEW} 地图 + 初始选人面板"
+        Scene.MAP -> "${Navigator.DONE_VIEW} 地图页（无面板）"
+        Scene.BATTLE -> "${Navigator.DONE_VIEW} 战斗/任务详情面板"
         Scene.OTHER -> "其他（未知面板/非迷宫页）"
     }
 
@@ -2040,7 +2036,7 @@ bossQuestByArea = j.bossQuestByArea,
     private suspend fun classifyScene(): Scene {
         val vid = Navigator.currentViewId()
         if (vid == Navigator.TARGET_VIEW) return Scene.TOP
-        if (vid != 264) return Scene.OTHER
+        if (vid != Navigator.DONE_VIEW) return Scene.OTHER
         val st = AgentApi.labStatus() ?: return Scene.OTHER
         val top = st.optString("pageTop").let { if (it == "null") "" else it }
         val type = st.optInt("statusType", -1)
@@ -2093,7 +2089,7 @@ bossQuestByArea = j.bossQuestByArea,
                 mapBtn.optInt("y"),
                 "查看地图",
                 from = Navigator.currentViewId(),
-                expect = setOf(264),
+                expect = setOf(Navigator.DONE_VIEW),
                 expectTimeoutMs = 4_000L,
                 retries = 2,
             )

@@ -27,43 +27,39 @@ import org.json.JSONObject
  */
 object Navigator {
 
-    /** 直接照抄 PC 版（`pcr_auto.py:VIEW_NAMES`），两边看到同一串名字才好对拍 */
-    private val VIEW_NAMES = mapOf(
+    /** 默认映射按 12.6.1 `Elements.eViewId`；agent 连上后会由 [applyViewIdMap] 用运行时枚举覆盖 */
+    @Volatile
+    private var VIEW_NAMES: Map<Int, String> = mapOf(
         0 to "NONE", 1 to "SPLASH", 2 to "TITLE", 3 to "SD_DATA_MOVE", 4 to "ASSETS_DOWNLOAD",
         5 to "HOME", 20 to "QUEST_TOP", 26 to "DUNGEON_TOP",
         // ★47=剧情首页（2026-10-15 实测确认，底部导航第 4 个「剧情」）——不是死路：
         //   点底部那个「冒险」ButtonQuest 就能继续（见 STEP_BUTTON），与 PC 版一致
         47 to "STORY_TOP", 76 to "STORY_ADVENTURE", 77 to "MENU",
         // ★29 = BATTLE（`dump.cs` 的 `eViewId BATTLE = 29`，2026-10-26 核实）。
-        //   PC 版那张表只抄了流程用到的 id，所以这里一直没有 29 —— 日志里就显示成 `?(29)`，
-        //   排查时很容易被误当成"未知页面"（实际每场战斗都会经过它，结算页也是盖在 BATTLE 上的 dialog）。
         29 to "BATTLE",
         // ★104 = 新角色介绍（点屏幕推进的演出页；2026-10-23 实机踩到，见 [TAP_CENTER_VIEWS]）
         78 to "LOGING_BONUS", 104 to "NEW_CHARACTER_INTRODUCTION",
-        259 to "LABYRINTH_TOP", 260 to "LABYRINTH_REWARD_LIST",
-        261 to "LABYRINTH_REINFORCEMENT", 262 to "LABYRINTH_PICTURE_BOOK",
-        263 to "LABYRINTH_GUILD_SETTING", 264 to "LABYRINTH_MAP", 265 to "LABYRINTH_COIN_SHOP",
+        254 to "SEVEN_LIMITED_MISSION", 259 to "LISTORY",
+        260 to "LABYRINTH_TOP", 261 to "LABYRINTH_REWARD_LIST",
+        262 to "LABYRINTH_REINFORCEMENT", 263 to "LABYRINTH_PICTURE_BOOK",
+        264 to "LABYRINTH_GUILD_SETTING", 265 to "LABYRINTH_MAP", 266 to "LABYRINTH_COIN_SHOP",
+        267 to "LIMITED_MISSION",
     )
 
     /**
      * 没有具名按钮、**点屏幕任意处就推进**的界面（不限次数）。
      *
-     * ★104 = `NEW_CHARACTER_INTRODUCTION`（dump.cs/eViewId）=「新角色介绍」演出页（2026-10-23 实机）：
-     *   刷开局抽到角色后，客户端**第一次**见到这些角色就会播这一页（点一下推进，播过的角色不再播）。
-     *   它既没有具名按钮、也没有底部导航 ⇒ 以前落到"未知页面：不猜着点，等它自己变"，
-     *   连续 16 轮没推进就停手（日志：`停在未知页面 ?(104)｜顶层=null … 停手`）。
-     *   新号/新设备上必现（老号早播过了，所以一直没暴露）。
+     * ★104 = `NEW_CHARACTER_INTRODUCTION`（dump.cs/eViewId）=「新角色介绍」演出页（2026-10-23 实机）。
      */
-    private val TAP_CENTER_VIEWS = setOf(1, 2, 104)
+    @Volatile
+    private var TAP_CENTER_VIEWS: Set<Int> = setOf(1, 2, 104)
 
 
-    /** viewId → 要点的按钮节点名（PC 版 `STEP_BUTTON`；259 故意不在这里）。
-     *  ★活动页（246/249 之类）**不做特判**（2026-10-19 用户：那就是普通活动页，不用仔细分辨）——
-     *    它们不在表里 ⇒ 走下面的未知页面通用策略：有底部导航就点「冒险」回正常线。 */
-    private val STEP_BUTTON = mapOf(
+    /** viewId → 要点的按钮节点名（PC 版 `STEP_BUTTON`；LABYRINTH_TOP 故意不在这里）。 */
+    @Volatile
+    private var STEP_BUTTON: Map<Int, String> = mapOf(
         5 to "ButtonQuest",
         20 to "GUIButton_Labyrinth",
-        // ★剧情首页：点底部「冒险」继续（2026-10-15 实测；与 HOME 同一个按钮名）
         47 to "ButtonQuest",
     )
 
@@ -78,22 +74,105 @@ object Navigator {
      */
     private val DIALOG_CONFIRM = listOf("OneButtonWhite", "OneButtonBlue")
 
-    const val TARGET_VIEW = 259
+    /** `LABYRINTH_TOP`（12.6.1 默认 260；agent 连上后由 [applyViewIdMap] 动态覆盖） */
+    @Volatile var TARGET_VIEW: Int = 260
+        private set
+
+    /** `LABYRINTH_GUILD_SETTING`（12.6.1 默认 264） */
+    @Volatile var LAB_GUILD_SETTING: Int = 264
+        private set
 
     /** 上次报过的"未知页面"viewId（同值只报一次，避免每轮刷屏） */
     private var lastUnknownVid = -1
 
-    /** PC 版 `DONE_VIEW`：走到 264 = 已进入黎明界地图 */
-    const val DONE_VIEW = 264
+    /** `LABYRINTH_MAP`（12.6.1 默认 265；agent 连上后由 [applyViewIdMap] 动态覆盖） */
+    @Volatile var DONE_VIEW: Int = 265
+        private set
+
+    /** 常用非迷宫视图（运行时同步） */
+    @Volatile var VIEW_SPLASH: Int = 1
+        private set
+    @Volatile var VIEW_TITLE: Int = 2
+        private set
+    @Volatile var VIEW_HOME: Int = 5
+        private set
+    @Volatile var VIEW_QUEST_TOP: Int = 20
+        private set
+    @Volatile var VIEW_BATTLE: Int = 29
+        private set
+    @Volatile var VIEW_STORY_TOP: Int = 47
+        private set
+    @Volatile var VIEW_MENU: Int = 77
+        private set
 
     /**
-     * 是不是"**迷宫内**"的视图（能读到迷宫状态的那几个）。
+     * 是不是"**迷宫内**"的视图（能读到迷宫状态的那几个：子菜单 + 地图）。
      *
-     * ★不含 259(`LABYRINTH_TOP`)：那是**入口页**（还没进去），PC 版也是从 264(`LABYRINTH_MAP`)
-     * 才算"已进入黎明界"、才进 `maze_loop` 调 `labStatus`。实测在 259 上调它只会白烧全堆扫描
-     * （日志：`[findMap] … +0xF8 指向 LabyrinthTopMenuButton（视图=ViewLabyrinthTop，不是地图视图？）`）。
+     * ★不含 `LABYRINTH_TOP`：那是入口页（还没进去）。
      */
-    fun isLabyrinthView(viewId: Int): Boolean = viewId in 260..265
+    fun isLabyrinthView(viewId: Int): Boolean = viewId == DONE_VIEW || viewId in LAB_MENU_VIEWS
+
+    /**
+     * 用 agent 从 `Elements.eViewId` 运行时读出的 `name -> id` 枚举表更新所有视图常量。
+     * 缺失字段保留当前值（避免异常半包把有效表冲掉）。
+     */
+    fun applyViewIdMap(raw: JSONObject): String {
+        val idByName = HashMap<String, Int>()
+        val merged = LinkedHashMap<Int, String>(VIEW_NAMES)
+        val liveOnly = LinkedHashMap<Int, String>()
+        val keys = raw.keys()
+        while (keys.hasNext()) {
+            val nm = keys.next()
+            val v = raw.opt(nm)
+            val id = when (v) {
+                is Number -> v.toInt()
+                is String -> v.toIntOrNull() ?: continue
+                else -> continue
+            }
+            if (id < 0) continue
+            idByName[nm] = id
+            merged[id] = nm
+            liveOnly[id] = nm
+        }
+        if (idByName.isEmpty()) return "空表（保留默认）"
+        VIEW_NAMES = if (idByName.size >= 50) liveOnly else merged
+        idByName["SPLASH"]?.let { VIEW_SPLASH = it }
+        idByName["TITLE"]?.let { VIEW_TITLE = it }
+        idByName["HOME"]?.let { VIEW_HOME = it }
+        idByName["QUEST_TOP"]?.let { VIEW_QUEST_TOP = it }
+        idByName["BATTLE"]?.let { VIEW_BATTLE = it }
+        idByName["STORY_TOP"]?.let { VIEW_STORY_TOP = it }
+        idByName["MENU"]?.let { VIEW_MENU = it }
+        idByName["LABYRINTH_TOP"]?.let { TARGET_VIEW = it }
+        idByName["LABYRINTH_GUILD_SETTING"]?.let { LAB_GUILD_SETTING = it }
+        idByName["LABYRINTH_MAP"]?.let { DONE_VIEW = it }
+        val menus = linkedSetOf<Int>()
+        for (nm in listOf(
+            "LABYRINTH_REWARD_LIST",
+            "LABYRINTH_REINFORCEMENT",
+            "LABYRINTH_PICTURE_BOOK",
+            "LABYRINTH_GUILD_SETTING",
+            "LABYRINTH_COIN_SHOP",
+        )) {
+            idByName[nm]?.let { menus.add(it) }
+        }
+        if (menus.isNotEmpty()) LAB_MENU_VIEWS = menus
+        val centers = linkedSetOf<Int>()
+        for (nm in listOf("SPLASH", "TITLE", "NEW_CHARACTER_INTRODUCTION")) {
+            idByName[nm]?.let { centers.add(it) }
+        }
+        if (centers.isNotEmpty()) TAP_CENTER_VIEWS = centers
+        val noHeavy = linkedSetOf<Int>()
+        idByName["NONE"]?.let { noHeavy.add(it) }
+        idByName["SPLASH"]?.let { noHeavy.add(it) }
+        if (noHeavy.isNotEmpty()) NO_HEAVY_VIEWS = noHeavy
+        STEP_BUTTON = linkedMapOf(
+            VIEW_HOME to "ButtonQuest",
+            VIEW_QUEST_TOP to "GUIButton_Labyrinth",
+            VIEW_STORY_TOP to "ButtonQuest",
+        )
+        return "TOP=$TARGET_VIEW GUILD=$LAB_GUILD_SETTING MAP=$DONE_VIEW（共 ${idByName.size} 项）"
+    }
 
     fun viewLabel(viewId: Int): String = VIEW_NAMES[viewId]?.let { "$it($viewId)" } ?: "?($viewId)"
 
@@ -107,7 +186,7 @@ object Navigator {
         /** 用于"游戏进程不在就主动拉起"；传 null 时只等前台（旧行为） */
         ctx: Context? = null,
     ): Boolean {
-        AppState.addLog("── 目标：点到黎明界 top（259）──")
+        AppState.addLog("── 目标：点到黎明界 top（$TARGET_VIEW）──")
         // ★★2026-11-28（实测）：第一次 `pressNode` 会因为"派发钩子还没装"直接失败 ⇒ 退化成
         //   全树查找(774ms)+坐标点。导航前先预热一次钩子，让后面的直调真正生效。
         run {
@@ -293,21 +372,18 @@ object Navigator {
                 // ★文案（2026-10-30）：原来写"不点出发，这一步到此结束"，下一行迷宫状态机就点了出发，
                 //   日志看起来自相矛盾。真实语义 = 本阶段只负责"点到 top"，出发交给迷宫状态机。
                 AppState.addLog("已到「黎明界 top」${viewLabel(vid)} → 本阶段到此结束，交给迷宫状态机（接下来会点出发）")
-                AppState.addLog("启动耗时：从开始导航到 259 用了 ${navElapsed()}ms")
+                AppState.addLog("启动耗时：从开始导航到 $TARGET_VIEW 用了 ${navElapsed()}ms")
                 return true
             }
 
-            // ★★**只有 264（LABYRINTH_MAP）才算"已经在局内"**（2026-10-19 用户）。
-            //   260~263/265 是迷宫**子菜单**（奖励/强化/图鉴/公会设置/商店）：把 263 当成"在局内"
-            //   会让后续状态机停在公会设置页上（`labStatus` 永远为空、findMap 反复堆扫描 → 卡死，实测过）。
-            //   ⚠264 仍然要"不必回 259"（2026-10-17：自愈后停在地图，回 259 再出发既慢又可能新开一局）。
-            if (vid == 264) {
-                AppState.addLog("已在迷宫地图 ${viewLabel(vid)} → 不必回到 259，直接交给迷宫状态机")
-                AppState.addLog("启动耗时：从开始导航到 264 用了 ${navElapsed()}ms")
+            // ★★**只有 `DONE_VIEW`（LABYRINTH_MAP）才算"已经在局内"**（2026-10-19 用户）。
+            if (vid == DONE_VIEW) {
+                AppState.addLog("已在迷宫地图 ${viewLabel(vid)} → 不必回到 $TARGET_VIEW，直接交给迷宫状态机")
+                AppState.addLog("启动耗时：从开始导航到 $DONE_VIEW 用了 ${navElapsed()}ms")
                 return true
             }
-            if (vid in 260..265) {
-                // 迷宫子菜单 → 点它的返回按钮回 259（找不到就本轮不点，等它自己变）
+            if (vid in LAB_MENU_VIEWS) {
+                // 迷宫子菜单 → 点它的返回按钮回 TARGET_VIEW（找不到就本轮不点，等它自己变）
                 val p = findNode("btn_back")
                 if (p != null) {
                     tapUntilChange(input, p.first, p.second, "迷宫菜单返回（${viewLabel(vid)}）", vid,
@@ -481,7 +557,7 @@ object Navigator {
             }
             delay(700)
         }
-        AppState.addLog("停手：超过 $maxRounds 轮没到 259")
+        AppState.addLog("停手：超过 $maxRounds 轮没到 $TARGET_VIEW")
         return false
     }
 
@@ -551,7 +627,7 @@ object Navigator {
             //   （日志 `+0xF8 指向 LabyrinthTopMenuButton`）⇒ 返回 null、viewId 读成 -1。
             //   改用独立的 `viewId`（不依赖 LTD），259/264 都能稳定读到。
             val vid = currentViewId()
-            if (vid == 264) {
+            if (vid == DONE_VIEW) {
                 AppState.addLog("已进入地图 ${viewLabel(vid)} → 交给迷宫内状态机")
                 return EnterResult.ENTERED
             }
@@ -561,13 +637,13 @@ object Navigator {
                     AppState.addLog("停手：连续误入黎明界菜单（${viewLabel(vid)}）→ 不进图")
                     return EnterResult.FAILED
                 }
-                AppState.addLog("进图途中误入菜单 ${viewLabel(vid)}（第 $menuHits 次）→ 点返回回 259")
+                AppState.addLog("进图途中误入菜单 ${viewLabel(vid)}（第 $menuHits 次）→ 点返回回 $TARGET_VIEW")
                 val b = findNode("btn_back")
                 if (b != null) tap(input, b.first, b.second, "返回（离开菜单）")
                 delay(400)
                 continue
             }
-            if (vid == 0 || vid == 1) {
+            if (vid == 0 || vid == VIEW_SPLASH) {
                 loadWait += POLL_ENTER_MS
                 if (loadWait > 10_000L) {
                     AppState.addLog("停手：加载页停留 ${loadWait / 1000}s（${viewLabel(vid)}）→ 不进图")
@@ -577,27 +653,27 @@ object Navigator {
                 continue
             }
             if (vid != TARGET_VIEW) {
-                AppState.addLog("进图途中页面变成 ${viewLabel(vid)}（不在 259）→ 失败")
+                AppState.addLog("进图途中页面变成 ${viewLabel(vid)}（不在 $TARGET_VIEW）→ 失败")
                 return EnterResult.FAILED
             }
-            // 259：先看有没有弹窗挡着（公告 / 确认 / 票不足提示）—— 原来这种情况会白等满 14s
+            // TARGET_VIEW：先看有没有弹窗挡着（公告 / 确认 / 票不足提示）
             val cb = runCatching { dialogConfirmButton() }.getOrNull()
             if (cb != null) {
-                AppState.addLog("259 上有弹窗挡着（${cb.first}）→ 先点掉")
+                AppState.addLog("$TARGET_VIEW 上有弹窗挡着（${cb.first}）→ 先点掉")
                 tap(input, cb.second, cb.third, "弹窗·${cb.first}")
                 delay(300)
                 continue
             }
             when (AgentApi.labChallenging()) {
                 false -> {
-                    AppState.addLog("已到「黎明界 top」但 259 未处于「挑战中」→ 按约定不自动开局，本步结束（PC 同款）")
+                    AppState.addLog("已到「黎明界 top」但 $TARGET_VIEW 未处于「挑战中」→ 按约定不自动开局，本步结束（PC 同款）")
                     // ★用户 2026-10-25：正常流程一定是"先刷开局 → 再启动游戏"，此时服务器必然有进行中的开局；
                     //   查不到 ⇒ 基本是**当前登录账号不对**（登错号 / 小号）。这类问题重试一百次也没用。
                     AppState.addLog("★请检查当前登录账号：该账号下没有进行中的黎明界开局（多半是登错号了）")
                     return EnterResult.NOT_CHALLENGING
                 }
                 null -> {
-                    sayOnce("259 挑战中状态未知 → 稍后重读")
+                    sayOnce("$TARGET_VIEW 挑战中状态未知 → 稍后重读")
                     delay(POLL_ENTER_MS)
                     continue
                 }
@@ -611,7 +687,7 @@ object Navigator {
             val px = sb?.optInt("x", -1) ?: -1
             val py = sb?.optInt("y", -1) ?: -1
             if (sb?.optBoolean("ok") != true || px < 0 || py < 0) {
-                sayOnce("259 读不到出发按钮（${sb?.optString("err")?.ifEmpty { "rpc" } ?: "rpc"}）→ 稍后重试")
+                sayOnce("$TARGET_VIEW 读不到出发按钮（${sb?.optString("err")?.ifEmpty { "rpc" } ?: "rpc"}）→ 稍后重试")
                 delay(POLL_ENTER_MS)
                 continue
             }
@@ -648,7 +724,7 @@ object Navigator {
             while (System.currentTimeMillis() - w0 < settleMs) {
                 delay(POLL_ENTER_MS)
                 val v2 = currentViewId()
-                if (v2 == 264 || v2 != TARGET_VIEW) break
+                if (v2 == DONE_VIEW || v2 != TARGET_VIEW) break
             }
         }
         AppState.addLog("停手：进图超时（点了 $taps 次出发）")
@@ -664,7 +740,8 @@ object Navigator {
      *  ★TITLE(2) **不在**这个名单里（2026-10-21 数据下载框实测）：TITLE 是加载完成后的**稳定页**，
      *    服务器推新数据时「数据下载」弹窗（TwoButton 取消/确认）会停在这儿 ⇒ 必须查 dialog 点掉，
      *    否则会傻点屏幕中心两分多钟（7555 13:54~13:57 实测）。NONE/SPLASH 仍免查（真瞬态）。 */
-    private val NO_HEAVY_VIEWS = setOf(0, 1)
+    @Volatile
+    private var NO_HEAVY_VIEWS: Set<Int> = setOf(0, 1)
 
     /** 开始点击前，等游戏回到前台的时限（刚 kill→launch / 换页那一两秒"前台"常读不到） */
     private const val FRONT_WAIT_MS = 20_000L
@@ -724,8 +801,10 @@ object Navigator {
     /** ★点「出发」后的反应窗口：800ms 内页面没变就回去补点（原来 2.5s，两次点击间隔太长） */
     private const val ENTER_TAP_SETTLE_MS = 800L
 
-    /** 黎明界子菜单页（260 奖励列表 / 261 强化 / 262 图鉴 / 263 公会设置 / 265 金币店）——不算进图 */
-    private val LAB_MENU_VIEWS = setOf(260, 261, 262, 263, 265)
+    /** 黎明界子菜单页（奖励列表 / 强化 / 图鉴 / 公会设置 / 金币店）——不算进图 */
+    @Volatile
+    var LAB_MENU_VIEWS: Set<Int> = setOf(261, 262, 263, 264, 266)
+        private set
 
     /** ★同一颗弹窗按钮最多连点几次（超过 ⇒ 判"点不动"，见 2026-10-17 幽灵弹窗事故）。
      *  ★2026-11-14（用户）：3 → **8**，理由同上 —— 多点几下是安全动作，别把正常弹窗误判成幽灵。 */

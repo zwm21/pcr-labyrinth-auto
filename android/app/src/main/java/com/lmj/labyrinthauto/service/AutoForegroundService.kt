@@ -207,7 +207,7 @@ class AutoForegroundService : Service() {
                         // （这也是 P6"断线重连后接着跑"要用的入口形状）
                         // ★悬浮窗第二项：进入迷宫阶段显示「进入迷宫中」
                         OverlayStatus.setFloor("进入迷宫中")
-                        if (Navigator.currentViewId() == 264) {
+                        if (Navigator.currentViewId() == Navigator.DONE_VIEW) {
                             AppState.addLog("已在迷宫地图 → 直接进迷宫内状态机")
                             MazeLoop.run(input, applicationContext)
                             return@launch
@@ -925,7 +925,7 @@ class AutoForegroundService : Service() {
         if (viaTitle) {
             OverlayStatus.setFloor("进入迷宫中")
             return try {
-                if (Navigator.currentViewId() == 264) {
+                if (Navigator.currentViewId() == Navigator.DONE_VIEW) {
                     AppState.addLog("已在迷宫地图 → 直接进状态机")
                     MazeLoop.run(input, applicationContext)
                 } else {
@@ -986,7 +986,7 @@ class AutoForegroundService : Service() {
             }
 
             // ③ 进迷宫跑完全程（冷启动后从登录/首页走到黎明界 top，再进这个开局）
-            if (Navigator.currentViewId() == 264) {
+            if (Navigator.currentViewId() == Navigator.DONE_VIEW) {
                 AppState.addLog("已在迷宫地图 → 直接进状态机")
                 return MazeLoop.run(input, applicationContext)
             }

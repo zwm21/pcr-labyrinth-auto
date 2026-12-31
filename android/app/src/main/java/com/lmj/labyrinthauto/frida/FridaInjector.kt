@@ -1438,8 +1438,17 @@ private const val IL2CPP_MAP_STUCK_MS = 45_000L
                 val jsb = runCatching {
                     AgentBridge.call("jsBuild", timeoutMs = 3_000L)?.optString("data")
                 }.getOrNull()
+                val viewSync = runCatching {
+                    val vr = AgentBridge.call("eViewIdMap", timeoutMs = 3_000L)
+                    if (vr?.optBoolean("ok", false) == true) {
+                        vr.optJSONObject("data")?.let { Navigator.applyViewIdMap(it) }
+                    } else {
+                        null
+                    }
+                }.getOrNull()
                 AppState.addLog(
-                    "agent 已回连（il2cpp 就绪，等了 ${readyMs}ms），脚本构建号=${jsb ?: "读不到"}，开始读页面名",
+                    "agent 已回连（il2cpp 就绪，等了 ${readyMs}ms），脚本构建号=${jsb ?: "读不到"}" +
+                        "，视图枚举=${viewSync ?: "使用 12.6.1 默认"}，开始读页面名",
                 )
                 // ★★2026-11-11（用户）：**去掉注入后的 8s 静置**。
                 //   那 8s 的原始原因是 2026-10-17 的旧 pollLoop 在 `NONE(0)`（游戏还在开屏）时做过
@@ -1474,7 +1483,7 @@ private const val IL2CPP_MAP_STUCK_MS = 45_000L
             //   主循环一停，时间戳过期，仪表盘的"最上层对话框"读取自动恢复（不用开关/try-finally）。
             // ★只在**264（迷宫地图）**上轮询（2026-10-19 用户："刷开局阶段暂停地图轮询"）：
             //   公会选择(263)/确认页也在 260~265 里，但那时根本没有地图，读了只会退化成堆扫描。
-            if (tick % 3 == 0 && vid == 264 && !MazeLoop.statusFresh()) {
+            if (tick % 3 == 0 && vid == Navigator.DONE_VIEW && !MazeLoop.statusFresh()) {
                 val res = AgentBridge.call("labStatus", timeoutMs = 5_000L)
                 val data = if (res != null && res.optBoolean("ok", false)) res.optJSONObject("data") else null
                 val page = data?.optString("pageTop")?.let { if (it.isBlank() || it == "null") "（无对话框）" else it }

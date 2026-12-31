@@ -86,7 +86,7 @@ object MazeRetreat {
 
         if (RerollSettings.loadRerollMode(ctx) == RerollSettings.REROLL_API) {
             // 接口刷：客户端活着（游戏内重启开着）就点返回回 259、旧局交给 API 撤；否则杀进程重登再撤 —— 都由服务层管
-            AppState.addLog("撤退（接口刷）：交给服务层（游戏内重启开 → 点返回回 259 + API 撤旧局；关 → 杀进程重登再撤）")
+            AppState.addLog("撤退（接口刷）：交给服务层（游戏内重启开 → 点返回回 ${Navigator.TARGET_VIEW} + API 撤旧局；关 → 杀进程重登再撤）")
         } else {
             val ok = InGameReroll.retreatNow(input)
             if (ok) {

@@ -93,6 +93,77 @@ const FIELDS = [
 
 let g_inst = null;
 let g_il2cpp = null;
+const g_fieldOff = Object.create(null);
+/** 字段偏移（含父类，最多 depth 层）；-1 = 没有该字段。按类指针记忆化。 */
+function _fieldOff(klass, name, depth) {
+  const key = String(klass) + "/" + name;
+  if (g_fieldOff[key] !== undefined) return g_fieldOff[key];
+  let c = klass, d = 0, hit = -1;
+  while (c && !c.isNull() && d < (depth || 6)) {
+    const it = Memory.alloc(Process.pointerSize); it.writePointer(ptr(0));
+    while (true) {
+      const f = g_il2cpp.class_get_fields(c, it);
+      if (!f || f.isNull()) break;
+      let nm = ""; try { nm = g_il2cpp.field_get_name(f).readUtf8String(); } catch (e) {}
+      if (nm === name) { hit = g_il2cpp.field_get_offset(f).toNumber(); break; }
+    }
+    if (hit >= 0) break;
+    c = g_il2cpp.class_get_parent(c); d++;
+  }
+  g_fieldOff[key] = hit;
+  return hit;
+}
+/** ★cs203：运行时解析对象字段偏移（首次走 il2cpp_field_get_offset，之后 O(1) 缓存），fallback 取 12.6.1 偏移。 */
+function _offOf(obj, name, fallback) {
+  try {
+    if (g_il2cpp && ptrOk(obj)) {
+      const k = g_il2cpp.object_get_class(obj);
+      if (k && !k.isNull()) {
+        const o = _fieldOff(k, name, 6);
+        if (o >= 0) return o;
+      }
+    }
+  } catch (e) {}
+  return fallback;
+}
+/** ★cs203：动态读取 Elements.eViewId 枚举（name -> value），供 Kotlin 与 JS 同步视图号，避免版本更新 +1 偏移。 */
+let g_viewIdMapCache = null;
+function getViewIdMap() {
+  if (g_viewIdMapCache) return g_viewIdMapCache;
+  if (!g_il2cpp || !g_il2cpp.field_static_get_value) return null;
+  try {
+    const k = findClass("eViewId");
+    if (!k || k.isNull()) return null;
+    if (g_il2cpp.class_is_enum && !g_il2cpp.class_is_enum(k)) return null;
+    const out = {};
+    const buf = Memory.alloc(8);
+    const iter = Memory.alloc(Process.pointerSize); iter.writePointer(ptr(0));
+    while (true) {
+      const f = g_il2cpp.class_get_fields(k, iter);
+      if (!f || f.isNull()) break;
+      let nm = "";
+      try { nm = g_il2cpp.field_get_name(f).readUtf8String(); } catch (e) { continue; }
+      if (!nm || nm === "value__") continue;
+      if (g_il2cpp.field_get_flags) {
+        try { if ((g_il2cpp.field_get_flags(f) & 0x10) === 0) continue; } catch (e) {}
+      }
+      try {
+        buf.writeS64(0);
+        g_il2cpp.field_static_get_value(f, buf);
+        out[nm] = buf.readS32();
+      } catch (e) {}
+    }
+    if (out.LABYRINTH_TOP > 0 && out.LABYRINTH_MAP > 0) {
+      g_viewIdMapCache = out;
+      return out;
+    }
+  } catch (e) {}
+  return null;
+}
+function viewIdOf(name, fallback) {
+  const m = getViewIdMap();
+  return (m && typeof m[name] === "number" && m[name] >= 0) ? m[name] : fallback;
+}
 let g_klass = null;
 let g_logged = 0;
 const g_new = {};   // 钩 .ctor 抓到的活实例: g_new[类名]
@@ -160,7 +231,14 @@ function initIl2Cpp() {
       ? new NativeFunction(e("il2cpp_field_get_type"), "pointer", ["pointer"]) : null,
     type_get_class:     has("il2cpp_type_get_class")
       ? new NativeFunction(e("il2cpp_type_get_class"), "pointer", ["pointer"]) : null,
+    field_static_get_value: has("il2cpp_field_static_get_value")
+      ? new NativeFunction(e("il2cpp_field_static_get_value"), "void", ["pointer", "pointer"]) : null,
+    field_get_flags:    has("il2cpp_field_get_flags")
+      ? new NativeFunction(e("il2cpp_field_get_flags"), "int", ["pointer"]) : null,
+    class_is_enum:      has("il2cpp_class_is_enum")
+      ? new NativeFunction(e("il2cpp_class_is_enum"), "bool", ["pointer"]) : null,
   };
+  g_viewIdMapCache = null;
   // ★2026-11-11（用户）：**domain 可用才算就绪** —— `libil2cpp.so` 已映射 ≠ 运行时初始化完成。
   //   以前只看模块+导出就返回 true，上层会在 domain 还没建好时调用 il2cpp API（可能把游戏搞崩）。
   //   这里先调一次 `il2cpp_domain_get()`，为 null 就当作"还没好"，让 250ms 的定时器继续重试。
@@ -1325,7 +1403,7 @@ function acqIds(addr) {
   }
   if (!lab || lab.isNull()) { console.log("[probe] 未定位 LabyrinthTempData"); return; }
   g_lab = lab;
-  const list = lab.add(0x180).readPointer();
+  const list = lab.add(_offOf(lab, "<UnitAcquisitionDataList>k__BackingField", 0x190)).readPointer();
   if (list.isNull()) { console.log("[probe] UnitAcquisitionDataList 空"); return; }
   let n = -1;
   try {
@@ -1427,7 +1505,7 @@ function perceive(addr) {
 }
 
 // ===== 全地图 dumpMap：从 LabyrinthTempData.MapDataDictionary 读出完整 5 层地图 =====
-const BLOCK_TYPE = {1:"NONE",2:"NORMAL",3:"HARD",4:"TICKET",5:"EVENT",6:"RELIC",7:"SHOP",8:"BOSS",[-1]:"INVALID"};
+const BLOCK_TYPE = {1:"NONE",2:"NORMAL",3:"HARD",4:"TICKET",5:"EVENT",6:"RELIC",7:"SHOP",8:"BOSS",9:"HELL",[-1]:"INVALID"};
 // 粗略判断 p 是否像合法用户态托管指针（过滤 0 / 极小 / 内核地址）
 function ptrOk(p){ try{ return !!p && !p.isNull() && p.compare(ptr(0x1000))>0 && p.compare(ptr(0x7fffffffffff))<0; }catch(e){ return false; } }
 function safeCls(p){ try{ return ptrOk(p)?klassNameOf(p):"?"; }catch(e){ return "?"; } }
@@ -1522,8 +1600,8 @@ function dumpPanelDict(pdd, curArea, curBlock, label){
         const row =decOI(mi.add(0x28));
         const bid =decOI(mi.add(0x34));
         const btype=mi.add(0x40).readS32();
-        const visited=decOI(mi.add(0x44));
-        const quest=decOI(mi.add(0x50));
+        const visited=decOI(mi.add(_offOf(mi, "<IsVisited>k__BackingField", 0x48)));
+        const quest=decOI(mi.add(_offOf(mi, "<QuestId>k__BackingField", 0x54)));
         const nbl=mi.add(0x60).readPointer();
         const nexts=safeEnumListOI(nbl);
         const tname=BLOCK_TYPE[btype]||("?"+btype);
@@ -1539,7 +1617,7 @@ function dumpMap(addr){
   if(!g_il2cpp){console.log("[probe] il2cpp 未就绪");return;}
   const k = findClass("LabyrinthTempData");
   // 校验某 LabyrinthTempData 实例是否“活着”：MapDataDictionary(@+0xF0) 非空且能枚举出区域
-  const labAlive = (l)=>{ try{ const mdd=l.add(0xf0).readPointer(); return ptrOk(mdd) && enumDict(mdd).length>0; }catch(e){ return false; } };
+  const labAlive = (l)=>{ try{ const mdd=l.add(_offOf(l, "<MapDataDictionary>k__BackingField", 0xF8)).readPointer(); return ptrOk(mdd) && enumDict(mdd).length>0; }catch(e){ return false; } };
   let lab=addr?ptr(addr):null;
   // 优先用 probeMap 已校验的实例，但必须确认其地图仍有效（撤退/重开后旧指针会变 stale）
   if(!lab && globalThis.LTD && !globalThis.LTD.isNull() && objIsClass(globalThis.LTD, k) && labAlive(globalThis.LTD)) lab=globalThis.LTD;
@@ -1562,8 +1640,8 @@ function dumpMap(addr){
   const sd=lab.add(0xD8).readPointer();
   console.log("[当前区域 SectorData @+0xD8] "+(ptrOk(sd)?(sd+" cls="+safeCls(sd)):"空"));
 
-  // 全区域：MapDataDictionary @+0xF0（含全部 5 层区域，含当前区域，已在下方按层展开）
-  const mdd=lab.add(0xF0).readPointer();
+  // 全区域：MapDataDictionary（12.6.1: @+0xF8）
+  const mdd=lab.add(_offOf(lab, "<MapDataDictionary>k__BackingField", 0xF8)).readPointer();
   if(mdd.isNull()){console.log("[probe] MapDataDictionary 空");console.log("═════════════════════════════════");return;}
   console.log("[地图] MapDataDictionary="+mdd+" ("+klassNameOf(mdd)+")");
   const areas=enumDict(mdd);
@@ -1611,7 +1689,7 @@ function labMapSnapshot(diag) {
     if (!lab) { if (diag) diag.err = "未找到 LabyrinthTempData"; return res; }
     res.curArea = lab.add(0x40).readS32();
     res.curBlockId = lab.add(0x44).readS32();
-    const mdd = lab.add(0xF0).readPointer();
+    const mdd = lab.add(_offOf(lab, "<MapDataDictionary>k__BackingField", 0xF8)).readPointer();
     if (!ptrOk(mdd)) { if (diag) diag.err = "MapDataDictionary 为空"; return res; }
     const seen = {};
     const addPanel = (panel) => {
@@ -1624,7 +1702,8 @@ function labMapSnapshot(diag) {
         res.panels.push({
           area: decOI(mi.add(0x10)), column: decOI(mi.add(0x1C)), row: decOI(mi.add(0x28)),
           blockId: bid, blockType: mi.add(0x40).readS32(),
-          isVisited: decOI(mi.add(0x44)), questId: decOI(mi.add(0x50)),
+          isVisited: decOI(mi.add(_offOf(mi, "<IsVisited>k__BackingField", 0x48))),
+          questId: decOI(mi.add(_offOf(mi, "<QuestId>k__BackingField", 0x54))),
           next: safeEnumListOI(mi.add(0x60).readPointer()),
         });
       } catch (e) {}
@@ -1667,7 +1746,7 @@ globalThis.labMap = function () {
 function dumpUnits() {
   if (!g_il2cpp) { console.log("[probe] il2cpp 未就绪"); return; }
   const k = findClass("LabyrinthTempData");
-  const labAlive = (l)=>{ try{ const mdd=l.add(0xf0).readPointer(); return ptrOk(mdd) && enumDict(mdd).length>0; }catch(e){ return false; } };
+  const labAlive = (l)=>{ try{ const mdd=l.add(_offOf(l, "<MapDataDictionary>k__BackingField", 0xF8)).readPointer(); return ptrOk(mdd) && enumDict(mdd).length>0; }catch(e){ return false; } };
   let lab=null;
   if(globalThis.LTD && !globalThis.LTD.isNull() && objIsClass(globalThis.LTD,k) && labAlive(globalThis.LTD)) lab=globalThis.LTD;
   if(!lab && g_lab && !g_lab.isNull() && objIsClass(g_lab,k) && labAlive(g_lab)) lab=g_lab;
@@ -1983,7 +2062,7 @@ function findLab(){
   const fast = labLtdFast();                              // ★先走零扫描（µs 级）
   if (fast.ok) {
     let info = "(未知)";
-    try { const mdd = fast.ltd.add(0xf0).readPointer(); if (ptrOk(mdd)) info = "区域数=" + enumDict(mdd).length; } catch (e) {}
+    try { const mdd = fast.ltd.add(_offOf(fast.ltd, "<MapDataDictionary>k__BackingField", 0xF8)).readPointer(); if (ptrOk(mdd)) info = "区域数=" + enumDict(mdd).length; } catch (e) {}
     console.log("[probe] LTD 直接取到（" + fast.how + "）= " + fast.ltd + " " + info + "　★跳过堆扫描");
     return fast.ltd;
   }
@@ -2011,7 +2090,7 @@ function findLab(){
   for(const addr of hits){
     let score=0, info="(空)";
     try{
-      const mdd = addr.add(0xf0).readPointer();
+      const mdd = addr.add(_offOf(addr, "<MapDataDictionary>k__BackingField", 0xF8)).readPointer();
       if(ptrOk(mdd)){
         const areas = enumDict(mdd);
         score = areas.length;
@@ -2278,7 +2357,7 @@ function explorePanels() {
   console.log("===== PM (PartsLabyrinthMap) 字段 =====");
   dumpFields(PM);
   console.log("===== MapDataDictionary 每个 value =====");
-  const d = LTD.add(0xf0).readPointer();
+  const d = LTD.add(_offOf(LTD, "<MapDataDictionary>k__BackingField", 0xF8)).readPointer();
   const count = invokeGetCount(d);
   console.log("  count=" + count);
   for (let k = 1; k <= count; k++) {
@@ -2488,8 +2567,8 @@ function showState() {
   console.log(enumDictIntKeys(globalThis.LTD.add(0x30).readPointer()));
   console.log("--- OwnUnitInfoSet @0x28 ---");
   dumpFields(globalThis.LTD.add(0x28).readPointer());
-  console.log("--- UnitAcquisitionDataList @0x180 ---");
-  dumpFields(globalThis.LTD.add(0x180).readPointer());
+  console.log("--- UnitAcquisitionDataList ---");
+  dumpFields(globalThis.LTD.add(_offOf(globalThis.LTD, "<UnitAcquisitionDataList>k__BackingField", 0x190)).readPointer());
 }
 globalThis.showState = showState;
 
@@ -2955,7 +3034,7 @@ function _moveLocate(targetBlockId) {
   for (let i=0;i<count;i++) {
     const panel = _listItem(listObj, i);
     if (panel.isNull()) continue;
-    const pd = panel.add(0x70).readPointer();
+    const pd = panel.add(_offOf(panel, "<PanelData>k__BackingField", 0x78)).readPointer();
     if (pd.isNull()) continue;
     const bid = _getBlockId(pd);
     if (bid === targetBlockId) { found = panel; foundData = pd; break; }
@@ -3659,7 +3738,7 @@ function labBattleResultSnapshot() {
           try { out.resultEnable = cv.add(0xF0).readU8() !== 0; } catch (e) {}
           try {
             const bm = cv.add(0x100).readPointer();
-            if (ptrOk(bm)) out.gameState = bm.add(0x1DC).readS32();
+            if (ptrOk(bm)) out.gameState = bm.add(_offOf(bm, "<GameState>k__BackingField", 0x1EC)).readS32();
           } catch (e) {}
         }
       }
@@ -3682,9 +3761,9 @@ function battleStateSnapshot() {
     out.resultEnable = (cv.add(0xF0).readU8() !== 0);                          // IsResultEnable
     const bm = cv.add(0x100).readPointer();                                    // ViewBattle.battleManager
     if (ptrOk(bm)) {
-      const gs = bm.add(0x1DC).readS32();                                      // BattleManager.GameState
-      const tl = bm.add(0x1E8).readFloat();                                    // TimeLimit
-      const srt = bm.add(0x16C).readFloat();                                   // startRemainTime
+      const gs = bm.add(_offOf(bm, "<GameState>k__BackingField", 0x1EC)).readS32(); // BattleManager.GameState
+      const tl = bm.add(_offOf(bm, "<TimeLimit>k__BackingField", 0x1F8)).readFloat(); // TimeLimit
+      const srt = bm.add(_offOf(bm, "startRemainTime", 0x17C)).readFloat();           // startRemainTime
       const okTL = (tl >= -1 && tl <= 10000), okSRT = (srt > 0 && srt <= 10000);
       out.plausible = (gs >= -1 && gs <= 3) && okTL && okSRT;
       if (gs >= -1 && gs <= 3) { out.gameState = gs; out.gameStateName = BATTLE_GS_NAME[gs] || ("?" + gs); }
@@ -3713,13 +3792,14 @@ function battleProgressSnapshot() {
     try { out.resultEnable = cv.add(0xF0).readU8() !== 0; } catch (e) {}
     const bm = cv.add(0x100).readPointer();
     if (!ptrOk(bm)) return out;
-    try { out.gameState = bm.add(0x1DC).readS32(); } catch (e) {}
-    try { out.rest = bm.add(0x1E8).readFloat(); } catch (e) {}
-    try { out.srt = bm.add(0x16C).readFloat(); } catch (e) {}
-    try { out.dt = bm.add(0x288).readFloat(); } catch (e) {}
+    try { out.gameState = bm.add(_offOf(bm, "<GameState>k__BackingField", 0x1EC)).readS32(); } catch (e) {}
+    try { out.rest = bm.add(_offOf(bm, "<TimeLimit>k__BackingField", 0x1F8)).readFloat(); } catch (e) {}
+    try { out.srt = bm.add(_offOf(bm, "startRemainTime", 0x17C)).readFloat(); } catch (e) {}
+    try { out.dt = bm.add(_offOf(bm, "<DeltaTime>k__BackingField", 0x2A8)).readFloat(); } catch (e) {}
     try {
-      const a = bm.add(0x1D0).readS32();
-      const b = bm.add(0x1D4).readS32();
+      const fcOff = _offOf(bm, "<FrameCount>k__BackingField", 0x1E0);
+      const a = bm.add(fcOff).readS32();
+      const b = bm.add(fcOff + 4).readS32();
       out.dec = (a ^ b) >>> 0;
     } catch (e) {}
     if (out.dt !== null && isFinite(out.dt) && out.dt > 0 &&
@@ -3884,7 +3964,7 @@ function labPartyIconPosSnapshot(uid, via) {
           try {
             const plate = abs.add(0x68).readPointer();
             if (ptrOk(plate)) {
-              const arr = plate.add(0xC8).readPointer();
+              const arr = plate.add(_offOf(plate, "unitIconArray", 0xD8)).readPointer();
               let size = 0; try { size = arr.add(0x18).readS32(); } catch (e) {}
               if (size > 0 && size <= 30) {
                 for (let i = 0; i < size; i++) {
@@ -4002,10 +4082,10 @@ function labPartyPlanSnapshot() {
           const plate = abs.add(0x68).readPointer();
           if (ptrOk(plate)) {
             try {
-              const nm = plate.add(0x178).readPointer();
+              const nm = plate.add(_offOf(plate, "nowMemberUnitIdList", 0x188)).readPointer();
               out.members = _intListOf(nm) || [];
             } catch (e) {}
-            const arr = plate.add(0xC8).readPointer();
+            const arr = plate.add(_offOf(plate, "unitIconArray", 0xD8)).readPointer();
             let size = -1;
             try { size = arr.add(0x18).readS32(); } catch (e) {}
             if (size > 0 && size <= 30) {
@@ -4057,7 +4137,7 @@ function labPartyIconsSnapshot() {
           out.listIds = _partyListIds(abs);
           const plate = abs.add(0x68).readPointer();
           if (ptrOk(plate)) {
-            const arr = plate.add(0xC8).readPointer();
+            const arr = plate.add(_offOf(plate, "unitIconArray", 0xD8)).readPointer();
             let size = -1;
             try { size = arr.add(0x18).readS32(); } catch (e) {}
             out.count = size;
@@ -4567,7 +4647,7 @@ function partyUnitIdOfIcon(icon) {
     inner = true;
     for (const off of path) { p = p.add(off).readPointer(); if (!ptrOk(p)) return { unitId: 0, cls: cls, inner: true }; }
   }
-  return { unitId: p.add(0x118).readS32(), cls: cls, inner: inner };
+  return { unitId: p.add(_offOf(p, "unitId", 0x120)).readS32(), cls: cls, inner: inner };
 }
 
 function partyLabelText(obj, off) {
@@ -5954,11 +6034,11 @@ function labPartySnapshot(diag, skipXY) {
   if (ptrOk(plate)) {
     res.plateCls = _safeKlassOf(plate);
     try {
-      const nm = plate.add(0x178).readPointer();
+      const nm = plate.add(_offOf(plate, "nowMemberUnitIdList", 0x188)).readPointer();
       res.nowMemberN = ptrOk(nm) ? listCount(nm) : -1;      // ★原始 List._size（区分真空/读法错）
       res.nowMember = _intListOf(nm);
     } catch (e) {}
-    const arr = plate.add(0xC8).readPointer();
+    const arr = plate.add(_offOf(plate, "unitIconArray", 0xD8)).readPointer();
     let size = -1; try { size = arr.add(0x18).readS32(); } catch (e) {}
     res.plateArrN = size;
     res.iconCount = size;
@@ -6104,8 +6184,8 @@ function labPartyLiteSnapshot() {
     // ── 槽位（**要坐标**：撤人按 x 从小到大一批点完，见下方说明）──
     const plate = abs.add(0x68).readPointer();
     if (ptrOk(plate)) {
-      try { res.nowMember = _intListOf(plate.add(0x178).readPointer()); } catch (e) {}
-      const arr = plate.add(0xC8).readPointer();
+      try { res.nowMember = _intListOf(plate.add(_offOf(plate, "nowMemberUnitIdList", 0x188)).readPointer()); } catch (e) {}
+      const arr = plate.add(_offOf(plate, "unitIconArray", 0xD8)).readPointer();
       let size = -1; try { size = arr.add(0x18).readS32(); } catch (e) {}
       if (size > 0 && size <= 30) {
         for (let i = 0; i < size; i++) {
@@ -6197,7 +6277,7 @@ function _partySlotIcon(abs, i) {
   try {
     const plate = abs.add(0x68).readPointer();
     if (!ptrOk(plate)) return ptr(0);
-    const arr = plate.add(0xC8).readPointer();
+    const arr = plate.add(_offOf(plate, "unitIconArray", 0xD8)).readPointer();
     if (!ptrOk(arr)) return ptr(0);
     return arr.add(0x20 + i * 8).readPointer();
   } catch (e) { return ptr(0); }
@@ -6206,7 +6286,7 @@ function _partySlotCount(abs) {
   try {
     const plate = abs.add(0x68).readPointer();
     if (!ptrOk(plate)) return -1;
-    const arr = plate.add(0xC8).readPointer();
+    const arr = plate.add(_offOf(plate, "unitIconArray", 0xD8)).readPointer();
     if (!ptrOk(arr)) return -1;
     return arr.add(0x18).readS32();
   } catch (e) { return -1; }
@@ -7794,7 +7874,7 @@ function labExEquipTop() {
 const g_mapSpeedCache = {};
 let g_animSetSpeed = null, g_animSetSpeedCls = null;
 // ★cs181（2026-12-07）：gameTick 增加战斗逻辑进度（act/dec/rest/srt/dt/ts），供 180s 逻辑帧看门狗使用。
-const JS_BUILD = "cs202";   // ★cs202（2026-12-08 实测）：空壳判据**改回 `baseParam@0x128 == null`** —— cs201 的 `mainObj@0x90` 实测对真 4 屏也成立（mainObj 同样是 null），等于空转/会误杀真页；`baseParam` 由 `InitializeDialog()` 赋值，空壳必为 0、真页必非空（两次实机印证）。取不到组件时判「非空壳」（宁可不动，不误杀）。★cs201（2026-12-08 用户："需要每个都是轻量读取或者精确读取，不要全局扫描"）：空壳判据 `_dlgHollow` 改成 **O(1) 精确读** —— 只读 `DialogBase.mainObj@0x90`（Init 阶段绑定，空壳必为 0），类名走 `g_hollowK` 缓存，不再 `findClass`+`_compInChildren`（那是引擎组件搜索，每拍被 `labTop`/`labDlgClosing`/`labDlgBox` 调多次）。★cs198（2026-12-08 实机推翻 cs196 判据）：**`partsDialog==null` 不能当空壳判据** —— 4 屏 `DialogCommonBig` 实测 partsDialog=0x0 但 baseParam 非空，它是真页面（兜底① 能正常退出迷宫），旧判据会把它跳过 ⇒ labTop 返回空串 ⇒ 卡死。新判据改为「`baseParam@0x128 == null`（InitializeDialog 一定赋它）或 mainObj@0x90 与 curUIPanel@0x98 同时为空」。★cs196（2026-12-08 用户实测）：**跳过"没初始化的空壳"** —— `_topDialogGo` 可在 `g_skipHollowDlg` 打开时忽略 `DialogCommon*` 且 `partsDialog@0x120 == null` 的层（新 RPC `labDlgSkipHollow(on)`）。现场：结算后「宝箱开封结果」DialogCommonFullSize 之上压着一层没 Init 的 DialogCommonBig（baseParam=0、partsDialog=0、onClickCenterButton/Hide 都 NRE，但 active 且按钮 collider 盖在真「确认」上）⇒ 按"最后一个 active Dialog*"取层会选中它，直调打空、真实点击也被吃掉。App 侧只在结算页之后打开。另加只读诊断 `labDlgDiag`。★cs195（2026-12-08 用户）：labShop 的金币 `coin` 改读 **UserData.AlphaRupee**（权威值，服务器 labyrinth/shop_buy 的 after_currency_num 回写、扣钱立刻变），商店标签文字降为兜底并新增 `coinLabel`/`coinHow` 两个诊断字段。原因：商店「到账判据」是 `点击前金币 - 现在 >= 该件价`，而标签是滚数字动画（商店关门 200ms 内可能还显示旧值）⇒ 判"没到账"⇒ 重投同一件 ⇒ 重复提交（2026-12-08 14:42 那笔直接 205 掉线回标题，卡在加载中 2 分钟）。★cs191（2026-12-08）：**通用单键弹窗改成 delegate 驱动** —— 不再按"弹窗名 + baseParam 类型"猜该点哪个方法，改为读那颗按钮自己的 onClick delegate（mTarget + mMethodName）并直调它绑的方法；delegate 信息每次都回传，App 侧自动记进 run 日志（以后遇新弹窗不用再人工探测绑定）。旧的 settle/paramCls 判定降级为兜底（cs189 实测普通事件奖励页也带 ParamDialogMissionRewardAccept ⇒ 按类型判定不可靠）。★cs190（2026-12-08）：普通事件奖励页也带 ParamDialogMissionRewardAccept；结算特例必须由 Kotlin 传 settle=true（labResultSeen + DialogCommonBig）才启用。★cs189：★cs187c（2026-12-08 09:30 用户纠正，**撤回 cs187b 的 hideui 自动兜底**）：Boss 结算后那串 DialogLabyrinthResult/AnimationViewer/DialogCommonFullSize/DialogCommonBig 是**正常结算流程的多壳叠加**（reshow 一次恢复出 4 个壳），玩家点两次「关闭」就能退迷宫。"死页"是误判：多壳叠层下 `_compInChildren` 拿到错误层实例（baseParam=null/不在 DialogManager 栈的都是那个错误层），SetActive(false) 藏 UI = 掐断结算推进链 ⇒ 卡在结算后迷宫（09:25 用户实测）。labDlgOneButtonNow 恢复 cs187 行为（直调失败→老路）；labDlgHide 试验 RPC 保留仅供诊断（reshow 模式可恢复被藏的壳）。★cs187b（2026-12-08 09:10 误判记录）：…2026-12-08 03:27 ABORT_EXIT 复盘）：①`labDlgOneButtonNow` 组件定位加 `_compInChildren` 兜底 —— 原来只 `_compSelf`（GetComponent 限 top GO 自身），Boss 结算后的奖励单键页（DialogCommonBig）实报 `no-dialog-comp`（03:17×2 / 03:18×2）⇒ cs186 直调**从未生效**、老路 EventDelegate.Execute 又是反射桩（`breakpoint triggered`）+ 坐标无效 ⇒ 卡 129s 自愈重启归档；②宝箱直调失败（how=onClick(老路)）时失败原因带回 `err=close直调:…`（03:24 实测只打 how=老路，失败原因丢光）；③Kotlin 侧 `labDlgOneButton` 回包 null 时补日志（原静默）。★cs186（2026-12-08，用户"出分了却显示中途退出"复盘）：通用弹窗的**单键**与宝箱页「关闭」改为**直调页面自己的处理函数**（`DialogCommonAbstract.onClickCenterButton` / `PartsDialogLabyrinthTreasureBoxResult.onClickCloseButton`）—— 它们的 onClick 在游戏里是 `new EventDelegate(this,"方法名")` 这种**字符串反射**挂的，il2cpp 下 `EventDelegate.Execute` 会命中反射桩直接 `int3`（实测 `Error: breakpoint triggered`，坐标点也无效）⇒ 卡在收尾页 130s 后被看门狗杀游戏、本局记成中途退出。新增 `_invEx`（带托管异常回传的直调）。★cs185（2026-12-08）：新增 `labDlgOneButton(press)` —— 通用弹窗壳（DialogCommonBig/Middle/FullSize/Small）的**单键**按 `DialogCommonAbstract.fundationObject@0x118 → oneButtonWhite@0x28 / oneButtonBlue@0x38` 零遍历直调（用户："前面翻宝箱那一页本身也是 tap，能不能直调"）；配合 MazeLoop 把它提到 `dialog()` 之前，省掉那趟整树遍历。★cs184（2026-12-08，用户"金币肯定是个迷宫内信息的，虽然不在某个信息组里面"）：`labMapCoin` 改为**优先读 `UserData.AlphaRupee`**（局内货币 alpha_rupee，服务器 `labyrinth/shop_buy` 的 `after_currency_num` 回写；不在 LabyrinthTempData/LabyrinthStatus 里，任何页面都能读。★注意 `UserData.LabyrinthCoin`(99015) 是**迷宫币商店**的永久货币，实测 87 万，不是局内那个），地图 HUD 的 coinLabel 降为兜底 —— 它是**滚数字动画**，商店关门 200ms 内会读到半截（实测 5 / 真实 7925）⇒ 上限被低估 ⇒ 该继续的局被误撤退。新增 `labLabyrinthCoin` 只读探针。★cs183（2026-12-07，issue IL146I「一直卡在宝箱结算画面」）：新增 `labTreasureBox(press)` —— 5F Boss 宝箱开封结果页（顶框 DialogCommonFullSize）的「关闭」直调；走 PartsDialogLabyrinthTreasureBoxResult.closeButton@0xA8 零遍历，closeButton 延迟显示则报 found=true/pressed=false 让 Kotlin 点中心等下一轮。★cs182（2026-12-07）：新增 `labMapCoin`（地图 HUD 金币，PartsLabyrinthMapMenu.coinLabel）与 `labEnhanceNodes`（LabyrinthTempData.ReinforcementNodeList@0xC8 + ReinforcementPoint@0xC0）—— 分数上限要"提前"知道金币和阿尔法强化节点，不能再靠商店价格反推。★cs180（2026-12-06，用户"战斗结束有时候会卡一下"）：`battleResultPath` 新增 `fixedOnly` 参数 —— 认出结算页后的头 [RESULT_FIXED_ONLY_MS]，**只走固定路径（4~16ms）不许进 d~h 那六条壳内扫描**；实测那些扫描在"结算壳刚创建、按钮还没铺"的窗口里要 1.1~3.0s，把单通道占死（`battleResultPath 已等 2449ms` + gameFocused/viewId 超时）= 卡一下。★cs175（2026-12-06，用户"用 hook 找到 4.0 的来源"）：实测修正 —— 4.0 的来源是 **`BattleTimeScale.speedUpRate`(+0x2C)**（不是 `baseTimeScale`：cs174 实测 base 恒 1.0、写 60 结算又被游戏改回 1.0，而 rate=4/flag=1/quad=1，hook 抓的值 = rate × 缓动系数）；`labBaseTs(v, vRate, vQuad)` 改为可分别写 base/rate/quad。   // ★cs171（2026-12-06）：新增 `labTsDis(startRva, callRva)` —— **从方法入口线性反汇编**到调用点，列出末尾指令与该方法内所有 `[rip+…]` 浮点常量（判定 4.0 是硬编码还是字段读取）。cs170 的"从调用点反向回溯"实测解出垃圾指令（x86 变长无法可靠对齐），已弃用。★cs170（2026-12-06）：`labTsTrace` 的调用点诊断。★cs169（2026-12-06，用户"hook 的本来目的是找出 4.0 的来源"）：`labTsHook` 加统计（calls/nullArg/游戏写入值直方图）；新增 `labTsTrace(on,max)` / `labTsTraceDump` —— 游戏每次把 timeScale 写回 4.0 时抓调用栈（`Thread.backtrace`），按调用点去重打印 `libil2cpp.so+0x…`，可直接对 `dump.cs` 的 `// RVA:` 查方法名；并在调用点前 64B 里找 `movss xmm0,[rip+disp]` 把常量值读出来（判定 4.0 是硬编码还是字段）。★cs168（2026-12-06，用户指定"做一下 hook 试试"）：新增 `labTsHook(on,target)` —— 照 pcrtool `ub_booster.js` 的写法挂 `UnityEngine.Time.set_timeScale`：onEnter 记入参、onLeave 用 NativeFunction 补写目标值（不改寄存器），`forcing` 防重入、只在 `BattleManager.gameState==PLAY` 且入参>0 时动手；hook 只装一次不 detach，App 侧按战斗开始/结算翻标志；装不上就回退 1s 抢写。★cs167（2026-12-06）：新增 `labBmSpeed(v)` —— 读写 `BattleManager+0x164 settingBattleMaxSpeed`（int，游戏自带 4）与该类的 `+0x160 ChangeSpeedOverwriteFieldCounter`；实验目标=让游戏自己维持我们想要的战斗速度、省掉 1s 抢写。只在本场战斗实例上写，`v=null` 只读。★cs166（2026-12-06）：新增只读 `labTimeProbe` —— 一次读全 `UnityEngine.Time` 的 timeScale / deltaTime / unscaledDeltaTime / maximumDeltaTime / time / realtimeSinceStartup / frameCount，用来解释"timeScale 写 60 和写 10 差多少"（实测：60 真生效、≈62×，无 maximumDeltaTime 上限；同关卡 60 比 10 快约 1.8×，天花板是"按帧推进"）。★cs165（2026-12-05）：`labTimeScale` 加第二参数 `detail`（读 `BattleManager+0x152/0x154` 的 `isSpeedMode`/`isBattleSpeedQuadruple` 与 `gameState`）；新增 `labBmFields` —— 一次性 dump BattleManager 全部字段（名/偏移/float/int），用来找"进战斗 timeScale=4.0"的来源。★cs164（2026-12-05）：新增 `labTimeScale` —— 直调 `UnityEngine.Time.set_timeScale`（读 get 回读校验），战斗内保速（App 侧 1s 一次回读、被改回就重写），**不用 hook**（pcrtool ub_booster 的等价直调版）；实测 PCR 进战斗自身 `timeScale=4.0`（自带 4 倍速）且会**反复写回 4.0**（一场 9s 战斗被改回 5 次）⇒ 只写一次无效。安全阀：入参非有限/≤0 一律按 1.0、写前读到 ≤0/NaN 拒写；入参 null = 只读。★cs163（2026-12-05）：`_labDefineDataAll` 的 `view+0x120` 候选加 `getViewId()===264` 闸门 —— 结算页那一刻当前 view 是 ViewBattle(29)，`_findVM` 快路径必然失败 ⇒ 掉进匿名堆扫描（实测 2964ms/次、一会话 118 次，且 100% 未命中），占住单通道 ⇒ 直调排队到 3128ms、viewId/gameFocused 全超时 = 用户"结算页卡死"。地图页（含三选一弹窗，view 仍 264）行为不变，结算页只写 Instance（cs158 已认定它为活对象）。★cs162（2026-12-05）：浮点比较加 ε（`0.05f` 转 double 是 0.0500000007 ⇒ 原来每步都判成"需要写"、日志每条都打"原 0.05s"）⇒ 现改为 `> want+1e-4`、`> 1e-4`，幂等真正生效。★cs161（2026-12-05）：**撤掉 cs160 的选卡间隔钩子** —— 实测挂 `DialogLabyrinthSelection.playInAnimation` 的 MethodInfo 指针**一次都不命中**（`钩子=0`，IFix 替换体让直接调用不走该地址），且日志证实 `DefineData+0x28` 在"结算页→选卡页"之间会被游戏自己写回 0.1s、页面打开时立刻消费 ⇒ 事后补写只能压入场动画，100ms 先后出现无法稳定消除。保留 cs159 的 `labSelDelayZero`（预清）与 `_labDefineDataAll`（两候选都写）。★cs159（2026-12-05）：`_labDefineDataAll` —— 把 `LabyrinthDefineData` 的**两个候选**（单例 Instance / `ViewLabyrinthMap+0x120`）都写上，并回报各自改前/改后值（实测两者值会不一致，猜哪个是活的会打空）；`labMapMoveSpeed`/`labSelDelayZero` 均改为写全部。★cs158（2026-12-05 实测修正）：`_labDefineDataPtr` 改成**优先单例 Instance**（地图视图 +0x120 在换局/重建后可能是旧对象：读到 0 而真值已回 0.1，导致"预清"打空）；另 `labSelDelayZero` 改为**每次结算投递前都补一次**（越接近页面创建越好）。★cs157（2026-12-05 用户反馈："战后三选一有时候三张卡还是先后出现，像连续亮起的信号灯"）：新增 `labSelDelayZero` —— 只写 `LabyrinthDefineData+0x28`（卡与卡的出场间隔）清零，用于**页面创建之前**提前投（结算页点下一步前 / 地图节点确认前）；事后写 0 只能压入场动画，消不掉已排进协程的先后间隔。另把 DefineData 定位抽成 `_labDefineDataPtr()`（view+0x120 → Instance 两档）。★cs156（2026-12-05 用户："地图前进的动画可以加速吗"）：新增 `labMapMoveSpeed` —— 把 `LabyrinthDefineData+0x18`（MoveAnimationParam）的 `AnimationTime@+0x10` 写到 0.05s，地图上「前进」走位瞬间到位（幂等，每步前进前调一次；**不写 0**，会除零 NaN）。★cs155（2026-12-05 用户）：新增 `labCharaPageProbe` —— **初始选角色页的正识别**（只查最上层对话框子树里有没有 `PartsDialogLabyrinthTicketAcquireCharacter`，<1ms），替代"状态=1 且不是 Selection/Failed 就当它"的减法；上层用它把这页从"通用弹窗壳"里摘出来，省掉每轮 `dialog()` 整树扫描（实测 579+558ms/页）。★cs154（2026-12-05）：新增 `labSelSpeedup` —— 三选一/事件 n 选 1 页**出场提速**（壳+每卡 Animator.speed、`EventSelectPartsInDelayTime`→0），只写内存不点东西。★cs153（2026-12-04）：删掉 cs152 加在 `labGuildScrollTo` 上的诊断读数（`x0/x1/cnt/svCls`）—— 探针用完即删，只留返回值本身。★cs151（2026-12-04）：**probe 模式的 `ok` 改成"按钮在且有可执行 onClick"** —— 原来 probe 恒回 ok=false，调用方（`InGameReroll.tapStartConfirm`）拿 ok 判"按钮还能不能点"，于是 `enabled=true` 也被判成"已受理、不补投"，最后误判"卡在加载中"杀进程（实机 START_PROBE ok=false enabled=true）。★cs150（2026-12-04）：**子树缓存加内容签名 + 没命中丢缓存重走一遍** —— `_rootWalkNodes` 原来只校验根指针，而 `DialogArea` 的 Transform 整页不变 ⇒ 新弹的确认框在 TTL(1500ms) 内读不到节点：实测验 `pressNode("^TwoButtonRight$", root="dialog")` 要 **4 次尝试/1536ms**（`waitDlgBtnSet` 走字段读早就看见了）⇒ "点完撤退确认前卡 1.5s"的真凶。现在 `dialog` 这层用"最上层对话框 GameObject 指针"当签名，换框即失效；`_findNodeP` 再补一遍"没命中就丢缓存重走"。★cs149（2026-12-04）：新增 `_btnGate`（同源闸门：读 CustomUIButton 的 `isEnabled`/`isCollider`，真点击走的就是这一层，直调原先整个绕过）——`_pressCompNow` 恒回传 enabled/collider，**只有调用方 gate=true 才拒投**（`blocked=true` + err「按钮当前不可用（isEnabled=false）」）；本期只开刷开局（pressStepWait/pressStartBtn），MazeLoop/Navigator 未开；`_btnCompPressNow`（事件页）/`_pathBtnNow`（固定路径）只回传不拦。★cs148（2026-12-03）：新增 `labGuildPress(name)` —— 公会卡「选择」按钮按**对象字段**直调（`PartsLabyrinthGuildSettingPlate+0x50` 的 CustomUIButton → onClick→EventDelegate.Execute），与卡片可见性/滚动位置无关，替代坐标点卡（用户："改直调后直接 expect 确认框"）。★cs147（2026-12-03）：新增 `labGuildScrollTo` —— 公会选择页（263）滚动条定位（`ViewLabyrinthGuildSetting+0xD0` 控制器的 `SetScrollBarValue(v)`，v∈[0,1]），替代真实 swipe 找公会卡（用户："拖到显示对应公会可以设滚动条"）；未实机验证。★cs146（2026-12-02）：新增 `labMapRetireBtn` —— 地图 HUD「撤退」**轻读取**直调（ViewLabyrinthMap → GetComponentInChildren(PartsLabyrinthMapInformation) → onClickRetireButton，零遍历）；原先按名字直调走整树遍历（600+ 节点 ≈2.2s/次，实测撤退链 2270/2277/2288ms）。★cs145（2026-11-29）：`footer` 根**彻底去掉缓存** —— 新增 `_footerCandidates()`，每次调用现算 `UI Root` 下的 `PartsFooter*` 候选（2 次 get_parent + 十几次 GetChild，十几 ms），`_findNodeP` **逐个候选扫**、命中即停。缓存版本会指到别的视图的 PartsFooter（名字对、里面没按钮）⇒ `冒险` 四根全 0、退化整树 821ms + 坐标点。★cs144（2026-11-29）：`_findNodeP` 在 `footer` 根"没命中"时**丢弃缓存重解析一次** —— 实测 HOME 上四根全 0 的根因是 `g_footerTr` 指向另一个视图的 PartsFooter（子树非空但没有目标按钮，cs139 的"子树非空"校验挡不住）。★cs143（2026-11-29）：`footer` 定位加**诊断日志**（`[footer] 拿不到 PartsFooter {…}` 打出 vm/view/父名/UI Root/子节点清单），定位 HOME 上为什么四根全 0。★cs142（2026-11-29）：`footer` 根改**结构定位** —— 原来靠一次 `_walkNodes()` 全树按名字找 `PartsFooter`，树没建好/遍历失败就返回 null ⇒ HOME 上 `pressByName` 四根全 0、退回 `findList 821ms` + 坐标点。现在优先走 `当前View.get_parent`(=ViewsArea) → `get_parent`(=UI Root) → 子节点里找 `PartsFooter`（4~6 次调用），全树只作最后兜底。★cs141（2026-11-28）：新增 `pressEnsure` —— 直调派发钩子**提前预热**（实测第一次 pressNode 因钩子未装而失败，调用方退化到全树查找+坐标点）。★cs140（2026-11-28）：新增 `pressStartBtn` —— 259「出发」按钮的 GameObject（labyrinth_thumb_start）上没有按钮组件，真按钮在 `ViewLabyrinthTop.challengeButton(+0xE8).Button(+0x10)`（CustomUIButton）⇒ 按字段直调，不再靠坐标点（实测坐标点在原生页盖住时全打空）。同时把 `_pressNow` 的触发段抽成 `_pressCompNow` 复用。★cs139（2026-11-28）：`_subtreeRoot("footer")` 的缓存加"还活着吗"校验 —— 回标题再登录后 `g_footerTr` 可能仍指着上一局的旧 PartsFooter（子树无活跃节点）⇒ `findNode/pressNode(footer)` 全 0、`冒险` 退化成整树查找+坐标点（实测 64 次里只有 3 次直调成功）。现在命中缓存前先走一遍子树，空就丢弃重找。★cs138（2026-11-24）：购买确认框加 4 条结构路径(ShopBuyInfo|ItemName/Top/CoinBefore/CoinAfter) + labLabelAt RPC 只读文本，供点确认前做"清单 vs 框内展示"一致性校验。★cs137（2026-11-22）：labExCheckSet 探测定案——set_value(v) 后必须再触发按钮 onClick(onChangeToggleValue) 才真正生效（之前只 set_value⇒显示勾了但游戏没替换装备/没记住）。★cs136：labExCheckSet 回退 set_value（Set 触发 onChange 出问题）；换区加速回退 inAnimation 上升沿触发（区尾节点触发实测没生效）。★cs135：①labExCheckSet 改 UIToggle.Set(bool) 触发 onChange（set_value 不走事件⇒游戏不记住勾选）；②换区加速挪到主循环所有 continue 之前（区尾 BOSS 节点不经过 handleMove）。★cs134：删临时 labVictoryProbe；换区加速的 set_speed 方法指针按 class 缓存、去掉 get_speed 读回。★cs133：labVictoryProbe 写 motionSpeed 改用开头已验证有效的 mo（cs131 重取拿到未建好的新 PlayData）。★cs132：labMapTransitionSpeed 加指针缓存（应对转场组件动态创建、旧区结束提前播）。★cs131：labVictoryProbe 实验写 FlMotion._motionSpeed@0xFC 并读回验证。★cs130：labMapTransitionSpeed 扩成换区三段（trans/area/result）一起设速。★cs129：①labMapTransitionSpeed 改直读 AnimatorFunction+0x20 字段（原 get_animator 大小写错 ⇒ no-animator）；②labVictoryProbe 改探 DialogFlatoutPlayer（Flatout 引擎，原找 VictoryAnimation 错类）。★cs128（0.7.12 首局实测复盘）：①lab 屏判定改**真同源**（直接复用 labResultSnapshot().which——cs127 硬编码 +0x248/+0x250 读错套偏移，②屏仍被判成「下一步」白投）；②battleResultPathBtn 头部对 DialogLabyrinthResult 壳优先快查（此前 a~g 全 miss ~3.5s，把 app 侧 4s 直调窗口耗光 ⇒ 直调投不出去）。★cs126：isExecChoiceAnimation 闸门首版 + 跳过 spineDrama 闸门（22:44 实测早点选卡 → EVENT_EFFECT 卡死 60s+）。★cs125（2026-11-22）：新增 labSpeedup —— LabyrinthDefineData 单例演出时长压到 0.05s（②屏滚分/三块逐个/关闭按钮等待/宝箱落下），替代"结算后点屏幕中央"的盲点加速。★cs121（2026-11-20）：`labMapBusy` 补充诊断信号 —— `PartsLabyrinthMapTransition+0x28 inAnimation`（**换区过渡动画真实播放标志**）+ partsMap/phase/anim 的 active + isMapViewMode/isMoveEventNotFired/isForcePlayPanelClear。★cs120（2026-11-20）：`labCharaPagePress` 支持**uid 数组** —— 同一个游戏线程任务里连续点完（仿编组页"一次全点"），3 个角色从 ~845ms 降到 ~200ms。★cs119（2026-11-20）：新增 `labMapBusy` —— 读 `ViewLabyrinthMap` 的协程句柄 +0x100 unitMoveIE / +0x108 areaChangeMapSlideIE（**换区动画**）/ +0x110 mapModeFinish，动画期间不点节点/不重复点确认。★cs118（2026-11-20）：新增 `labShopScrollTo(v)` —— `DialogLabyrinthShop+0x100 controller.SetScrollBarValue(v)`，4 层 3×3 商店用 1.0 滚到底再直调第 3 行（替代真实 swipe）。★cs117（2026-11-20）：开局选角色页直调 `labCharaPagePress(kind,uid)` —— 卡片走 `onClickUnitIconCallback(IUnitIcon)`、「去邀请」走 `onClickDecideButton()`，按 uid 在滑窗内定位、不投坐标。★cs116（2026-11-20）：新增 `labMoveReady` —— 按 `PartsLabyrinthPanel+0x90 panelState==4` 判"地图上至少有一个可前往节点"（真·回到地图，解决事件结算空窗期误判）。★cs115（2026-11-20）：`_evFindLive(needList)` —— 跳过按钮不再要求"卡片列表非空"（演出页列表可能为空，原来会掉回文本搜索+tap）。★cs114（2026-11-20）：事件页直调 —— `labEventPress(i)` 按卡片 selectButton(+0x80) 指针触发 onClick、`labEventSkip()` 按 dramaSkipButton(+0x160) 字段直取，屏外一律拒（不再文本搜索/坐标 tap）。★cs113（2026-11-20）：回退 cs112——实测屏外(decideY=819)直调虽能触发却把卡片卡在动画里⇒补点⇒205，恢复"不在屏内就拒"+Kotlin 层 !onScreen 等落位闸门双保险。★cs112（2026-11-20，已回退）：去掉"不在屏内就拒"。★cs111（2026-11-20）：补 4 层 3×3 商店第 3 行 `ShopBuy|Buy2_0/1/2` 直调路径（不上滑直调 r2c1/r2c2）。★cs110（2026-11-19）：**并入 feat/direct-trigger**（直调 pressNode / pathTrace / 编组直调 / 商店直调）+ 保留 master 的 failnext 与"每候选都带路径"。★cs109（2026-11-19）：补 BOSS 胜利页样本 + 与普通战的差异注释（普通战 NextButton 直调假成功、必须 tap；BOSS 两页直调真有效）。★cs108（2026-11-19）：补 BOSS 失败页样本注释（`DialogLabyrinthExResult` + 「重新挑战」+ onExit 直调成功）。★cs107（2026-11-19）：编组页**滚动预热** `labPartyScrollPrime`（进页面后 SetScrollBarValue 0.5→0.9，把虚拟池格子累积创建出来，之后 add 任意角色不用再滚）。★cs106（2026-11-18）：**撤人改从队伍区（`plate+0xC8`）取 UnitIcon** —— 不依赖虚拟角色池是否滚到目标，5 人常驻可见；`_partyWarm` 按 kind 分别扫队伍区/池子。★cs105（2026-11-18）：编组页批量直调**去掉每件固定开销** —— `partyUnitIdOfIcon` 类名按类指针缓存、`_partyPressIcon` 复用批次 abs（不再每件 `_partyAbs` 重扫子树）、预热凑齐目标即停、`wasChecked` 改为 `opts.checked` 才回读；日志加 `msAbs/msWarm/msPick/msPress`。★cs104（2026-11-18）：编组页加/减角色改**串行链 + 帧级间隔（`job.notBefore`）+ 预热 + 批次内 abs/uid 复用**（`labPartyPress`，5 人 200~300ms、无重复）；`pressNodePoll` 尊重队列自标的 `pending`；`_findMethodNP` 记忆化。★cs103（2026-11-18）：**特别装备三连页直调** —— `labExPress(key)` 按页内语义定位后压 `CustomUIButton.onClick`/无参 `OnClick()`（③页排序项是 `PartsUnitSortTypeToggle`，走后者）；`labExBtn` 的按钮对象新增 `btnPtr`（组件指针）；新增 `labPartyBtn(decide|cancel|exequip)`。★cs102（2026-11-18）：编组页**加/减角色直调**（`labPartySlots` 轻读 + `labPartyPress`）—— 加 → `PartsPartyEditScrollController.onClickUnitIcon(UnitIcon)`，减 → `PartsPartyEditPlate.onClickUnitIcon(UnitIcon)`；全程按 unitId 定位、参数必须是 UnitIcon、定位在游戏线程内做；已选状态读 `CheckIcon(+0x88).active`。★cs101（2026-11-16）：地图节点改为**按 BlockId 直调**（`pressPanelStart`/`panelLocate`，复用 `_moveLocate` 定位，UIButton.onClick 优先、`onPanelButtonClick` 兜底）。★cs100（2026-11-15 · feat/direct-trigger）：新增 `pressNodeStart/pressNodePoll/pressState` —— **直调按钮**（常驻派发钩子挂 UICamera.Update + onClick→EventDelegate.Execute，两段式 RPC，替代 root 点击的第一步，尚未接入 MazeLoop）。★cs99（2026-11-12）：`labStartBtn` 取 Transform 改走 `Component.m_GameObject(+0x10)` → `GameObject.get_transform`（直接 `Component.get_transform` 实测 no-tr），并回传 btnCls/goCls/trCls 诊断。★cs98（2026-11-12）：新增 `labStartBtn` —— 259「出发」按钮字段直取（`ViewLabyrinthTop.challengeButton +0xE8` → 坐标，零遍历、零学习）。★cs97（2026-11-12）：新增 `_subtreeRoot("footer")` —— 底部导航层 `UI Root/ViewsArea/PartsFooter(Clone)`（HOME 的 `ButtonQuest` 父链实测），导航不再走整树兜底。★cs96（2026-11-12）：`findListPath` 支持**无根**（从 DialogArea 一路 get_parent 到 UI 顶）—— 用来定位"不在 view/layer/dialog/top 里"的按钮（HOME 的 `ButtonQuest` 各根全 0）。★cs95（2026-11-11）：`initIl2Cpp` 以 **domain 可用**（`il2cpp_domain_get()` 非空）作为就绪判据 —— 映射≠初始化完成；配合注入侧去掉固定 6s 静置，改由 agent 轮询就绪（Kotlin 最多等 30s）。★cs94（2026-11-11）：商店 slots **收全部** PurchaseButton（不再只收 onscreen）——屏外/半露按钮被丢会令槽位序号错位，`vis` 改按面板裁剪区判定。★cs93（2026-11-11）：`_topDialogGo(preferOverlay)` —— 商店链优先取叠加在 `DialogLabyrinthShop` 之上的确认框（商店节点索引反而更大，会把「购买完毕/角色加入」盖掉）。★cs92（2026-11-11）：新增 `labShopItems` —— 只读货架 lineup 字段（rewardId/price/isSold/availability，3~5ms），给「买完链内确认已售」用。★cs91（2026-11-11）：新增 `labDlgKids` —— 只读 DialogArea 全部直接子节点名+active，排查「角色加入」框为何不被 `_topDialogGo` 识别。★cs90（2026-11-11）：labShop 增 `resetCount` —— 读 LabyrinthTempData.ShopResetCount(+0x128)，判断本店**已刷几次**（get_resettableNum 刷新后不减，更像"上限"）。★cs89（2026-11-10）：新增 `labDlgBox` —— 弹窗箱体轻读（指针 + 关闭/出现 tween + 7 个按钮槽位，~5~8ms），给商店「新框出现 → 点确认 → 开始消失 → 下一个框」动画链用。★cs88（2026-11-10）：商店读取**不再用跨轮实例缓存** —— 每拍从当前最上层对话框现取 `_compSelf/_compInChildren`（刷新后不再读到刷新前的货架）；顶层是商店但 lineup 未填 ⇒ 直接回未就绪、不回退旧实例。★cs87（2026-11-10）：新增 `labDlgPair` —— 通用确认框**出现**轻读（`_topDialogGo` 的 GameObject 指针 + TwoButtonLeft/Right，2~4ms），给"点地图节点 → 是否前往"两步确认用。★cs86（2026-11-09）：`labGuildCards` 增加 `W`/`H`（屏幕宽高）—— 上层据此过滤**右越界**的卡（实测拉比林斯 x=2447 > 1920 被当成可见 ⇒ 点出去白等 1.8s）。★cs85（2026-11-09）：`labGuildCards` 不再用 `_ndXY.onscreen` 丢坐标 —— 半露卡（最左那张）的 departureButton 会投影到 x<0，之前被当成"不在可见区"⇒ 白拖一屏再拖回来；现在照给坐标 + `on` 标记，由 Kotlin 侧决定。★cs84（2026-11-09）：`dbgGuildCards` 转正为 **`labGuildCards`** —— 公会选择页卡列表字段直取（ViewManager→ViewLabyrinthGuildSetting+0xD0→scroll+0x20→wrap+0x30→mChildren+0x58），真机实测 **9ms**（原 findList 500~916ms），并带每卡 guildNameLabel 文本，可按名字选公会而不是"第 N 张"。★cs83（2026-11-09）【调试用·测试完请删除】：`dbgGuildCards` 修正 —— 上一版 `klassNameOf(GameObject)` 恒为 "GameObject"，改成读**节点名**；卡组件先 `_compSelf` 再 `_compInChildren`；新增 `cardKlassFound` 便于判断是不是类名找错了。★cs82（2026-11-09）【调试用·测试完请删除】：新增 `dbgGuildCards` —— 公会选择页（263）卡列表结构探针：ViewManager→ViewLabyrinthGuildSetting(+0xD0 controller→+0x20 scroll→+0x30 wrap→+0x58 mChildren)，每卡读 guildNameLabel(+0x40)/departureButton(+0x50)/clearedDifficultyObject(+0x20)，外加 LabyrinthTempData(+0xF0) 的 GuildId/Difficulty/SelectDifficulty。为了把 `findList("DepartureButton")`（~800ms 全树遍历）换成字段直取。★cs81（2026-11-09）：三选一探针改为**并进 probeState**（probe 按 150ms 节奏跑、每次读取顺带带回 proc/tween/selNum，不再同步阻塞采样）；三选一探针 RPC 由 `debugSelTrace` 转正为 `labSelState`（含 started/factor/closing）。★cs80（2026-11-09）：`labDlgClosing` 取组件改为 **DialogCommonAbstract 优先、DialogBase 兜底** —— `DialogLabyrinthSelection`（三选一页）是 DialogBase 直接子类，原先只按 DialogCommonAbstract 找会整个漏掉，读不到它的退出 tween/isProcess。配套 `debugSelTrace` 补 proc/tw。★cs79（2026-11-09）【已于 cs81 转正为 labSelState】：新增三选一页采样 `PartsLabyrinthSelectionItemView.selectionNum@0x38`、卡片列表长度、游戏显示的剩余数文本(+0x138)、剩余数 UI 是否显示(+0x130)、每卡 unitChoiceIndex(+0x98)，用来确定 selectionNum 是"已选数量"还是"选中下标"及其响应速度。★cs78（2026-11-09）：`labDlgClosing` 失败时标 `path=err`（调用方据此区分"读失败"与"窗口没了"，读失败绝不当成"已离开"）；`tapAndCheck` 阶段 1 改为**单次快照探针** `probeState`（top 与判据同源，少一次 RPC，也避免两次读之间的状态错位）。★cs77（2026-11-09）：新增 `labDlgClosing` —— 通用弹窗「关闭已启动」轻读（退出 tween 的 mStarted/factor，零 hook、3~6ms），替代"等窗口消失"当"这一下点生效了"；实测整页到 +800ms 才消失、退出 tween +200~300ms 就启动。★cs74（2026-11-09）：新增 `labDlgBtn` —— 通用弹窗按钮按 `DialogCommonAbstract +0x118` **字段直取**（零遍历，30ms 级），替代 `dialog()` 的 DialogArea 子树遍历（冷 0.5~0.6s / 大页 3~3.9s）；门票三选一两连弹改用它现取坐标。★cs73（2026-11-08）：`labStatusLite` / `labSnapshot` 补 `guildId`（`LabyrinthTempData+0x1C`）—— 局内刷"已在迷宫里要不要沿用"要核对公会，否则手动开着 A 公会的局、配置是 B 公会时会直接沿用、跑完当成 B 公会的成绩。cs72（2026-11-08）：**"最上层"只剩一个实现 + 根没了不再扫全树** —— ①`_topDialogTr`（`findList(...,"top")` 的根）改为复用 `_topDialogGo`，不再自己写一遍判据（原来有 3 份实现，正是 EX 三连页多点/点错的根源）；②`_rootWalkNodes` 的遍历缓存**加校验"根是不是同一个"**（原来只看 key ⇒ `"top"` 这个根会变，1.5s 内会把上一个对话框的子树当成当前的返回）；③新增 `_walkForRoot`：**显式给了根却取不到（如当前没有对话框）⇒ 返回空，不再退化成全树**（`findList(…,"top")` 实测 2633ms → 3ms；而且全树会捞到别处的同名节点）。cs71：**读取全面"按需"** —— ①新增 `labExBtn(key)`：EX 三连页只读**要点的那个按钮** + 当前签名（不再读整包：整包会把 setting 的 4 行文字/复选框、sort 的 11 个 toggle 文字都过一遍，纯浪费）；②新增 `labExtra()`：非分派字段（eventId/questId/eventResultId/effectNum/curChoice/remainChoice + LTD choices）拆成独立读，handler 要时才调；③`labStatusLite` 补 `next`（移动分支用，一次内存读）。cs70：**EX 整包读的按钮改按字段取**（DialogFundationObject：twoLeft 0x48 / twoRight 0x58 / threeLeft 0x70 / threeCenter 0x80 / threeRight 0x98，经对话框组件 +0x118 foundationObject），**不再遍历整棵子树**（①页遍历要 350ms+）。cs69：labExEquip(full, only) 只投影要点的那个；cs68：**"当前最上层"统一成一个实现**（_topDialogGo）—— ①_exeqFind 只查**最上层那一层**、**绝不往回退**（回退会永远读到下面那层仍 active 的①页 ⇒ 签名不变 ⇒ 误判"没生效"⇒多点⇒点错按钮）；②签名里带**最上层容器名**（"页面切了"能立刻看见）。cs67：去掉 agent 侧坐标"稳定化"（Thread.sleep 堵死单通道）；cs64：_findExTopPart 组件查找缓存；cs63：labExEquipSig 轻量签名读
+const JS_BUILD = "cs203";   // ★cs202（2026-12-08 实测）：空壳判据**改回 `baseParam@0x128 == null`** —— cs201 的 `mainObj@0x90` 实测对真 4 屏也成立（mainObj 同样是 null），等于空转/会误杀真页；`baseParam` 由 `InitializeDialog()` 赋值，空壳必为 0、真页必非空（两次实机印证）。取不到组件时判「非空壳」（宁可不动，不误杀）。★cs201（2026-12-08 用户："需要每个都是轻量读取或者精确读取，不要全局扫描"）：空壳判据 `_dlgHollow` 改成 **O(1) 精确读** —— 只读 `DialogBase.mainObj@0x90`（Init 阶段绑定，空壳必为 0），类名走 `g_hollowK` 缓存，不再 `findClass`+`_compInChildren`（那是引擎组件搜索，每拍被 `labTop`/`labDlgClosing`/`labDlgBox` 调多次）。★cs198（2026-12-08 实机推翻 cs196 判据）：**`partsDialog==null` 不能当空壳判据** —— 4 屏 `DialogCommonBig` 实测 partsDialog=0x0 但 baseParam 非空，它是真页面（兜底① 能正常退出迷宫），旧判据会把它跳过 ⇒ labTop 返回空串 ⇒ 卡死。新判据改为「`baseParam@0x128 == null`（InitializeDialog 一定赋它）或 mainObj@0x90 与 curUIPanel@0x98 同时为空」。★cs196（2026-12-08 用户实测）：**跳过"没初始化的空壳"** —— `_topDialogGo` 可在 `g_skipHollowDlg` 打开时忽略 `DialogCommon*` 且 `partsDialog@0x120 == null` 的层（新 RPC `labDlgSkipHollow(on)`）。现场：结算后「宝箱开封结果」DialogCommonFullSize 之上压着一层没 Init 的 DialogCommonBig（baseParam=0、partsDialog=0、onClickCenterButton/Hide 都 NRE，但 active 且按钮 collider 盖在真「确认」上）⇒ 按"最后一个 active Dialog*"取层会选中它，直调打空、真实点击也被吃掉。App 侧只在结算页之后打开。另加只读诊断 `labDlgDiag`。★cs195（2026-12-08 用户）：labShop 的金币 `coin` 改读 **UserData.AlphaRupee**（权威值，服务器 labyrinth/shop_buy 的 after_currency_num 回写、扣钱立刻变），商店标签文字降为兜底并新增 `coinLabel`/`coinHow` 两个诊断字段。原因：商店「到账判据」是 `点击前金币 - 现在 >= 该件价`，而标签是滚数字动画（商店关门 200ms 内可能还显示旧值）⇒ 判"没到账"⇒ 重投同一件 ⇒ 重复提交（2026-12-08 14:42 那笔直接 205 掉线回标题，卡在加载中 2 分钟）。★cs191（2026-12-08）：**通用单键弹窗改成 delegate 驱动** —— 不再按"弹窗名 + baseParam 类型"猜该点哪个方法，改为读那颗按钮自己的 onClick delegate（mTarget + mMethodName）并直调它绑的方法；delegate 信息每次都回传，App 侧自动记进 run 日志（以后遇新弹窗不用再人工探测绑定）。旧的 settle/paramCls 判定降级为兜底（cs189 实测普通事件奖励页也带 ParamDialogMissionRewardAccept ⇒ 按类型判定不可靠）。★cs190（2026-12-08）：普通事件奖励页也带 ParamDialogMissionRewardAccept；结算特例必须由 Kotlin 传 settle=true（labResultSeen + DialogCommonBig）才启用。★cs189：★cs187c（2026-12-08 09:30 用户纠正，**撤回 cs187b 的 hideui 自动兜底**）：Boss 结算后那串 DialogLabyrinthResult/AnimationViewer/DialogCommonFullSize/DialogCommonBig 是**正常结算流程的多壳叠加**（reshow 一次恢复出 4 个壳），玩家点两次「关闭」就能退迷宫。"死页"是误判：多壳叠层下 `_compInChildren` 拿到错误层实例（baseParam=null/不在 DialogManager 栈的都是那个错误层），SetActive(false) 藏 UI = 掐断结算推进链 ⇒ 卡在结算后迷宫（09:25 用户实测）。labDlgOneButtonNow 恢复 cs187 行为（直调失败→老路）；labDlgHide 试验 RPC 保留仅供诊断（reshow 模式可恢复被藏的壳）。★cs187b（2026-12-08 09:10 误判记录）：…2026-12-08 03:27 ABORT_EXIT 复盘）：①`labDlgOneButtonNow` 组件定位加 `_compInChildren` 兜底 —— 原来只 `_compSelf`（GetComponent 限 top GO 自身），Boss 结算后的奖励单键页（DialogCommonBig）实报 `no-dialog-comp`（03:17×2 / 03:18×2）⇒ cs186 直调**从未生效**、老路 EventDelegate.Execute 又是反射桩（`breakpoint triggered`）+ 坐标无效 ⇒ 卡 129s 自愈重启归档；②宝箱直调失败（how=onClick(老路)）时失败原因带回 `err=close直调:…`（03:24 实测只打 how=老路，失败原因丢光）；③Kotlin 侧 `labDlgOneButton` 回包 null 时补日志（原静默）。★cs186（2026-12-08，用户"出分了却显示中途退出"复盘）：通用弹窗的**单键**与宝箱页「关闭」改为**直调页面自己的处理函数**（`DialogCommonAbstract.onClickCenterButton` / `PartsDialogLabyrinthTreasureBoxResult.onClickCloseButton`）—— 它们的 onClick 在游戏里是 `new EventDelegate(this,"方法名")` 这种**字符串反射**挂的，il2cpp 下 `EventDelegate.Execute` 会命中反射桩直接 `int3`（实测 `Error: breakpoint triggered`，坐标点也无效）⇒ 卡在收尾页 130s 后被看门狗杀游戏、本局记成中途退出。新增 `_invEx`（带托管异常回传的直调）。★cs185（2026-12-08）：新增 `labDlgOneButton(press)` —— 通用弹窗壳（DialogCommonBig/Middle/FullSize/Small）的**单键**按 `DialogCommonAbstract.fundationObject@0x118 → oneButtonWhite@0x28 / oneButtonBlue@0x38` 零遍历直调（用户："前面翻宝箱那一页本身也是 tap，能不能直调"）；配合 MazeLoop 把它提到 `dialog()` 之前，省掉那趟整树遍历。★cs184（2026-12-08，用户"金币肯定是个迷宫内信息的，虽然不在某个信息组里面"）：`labMapCoin` 改为**优先读 `UserData.AlphaRupee`**（局内货币 alpha_rupee，服务器 `labyrinth/shop_buy` 的 `after_currency_num` 回写；不在 LabyrinthTempData/LabyrinthStatus 里，任何页面都能读。★注意 `UserData.LabyrinthCoin`(99015) 是**迷宫币商店**的永久货币，实测 87 万，不是局内那个），地图 HUD 的 coinLabel 降为兜底 —— 它是**滚数字动画**，商店关门 200ms 内会读到半截（实测 5 / 真实 7925）⇒ 上限被低估 ⇒ 该继续的局被误撤退。新增 `labLabyrinthCoin` 只读探针。★cs183（2026-12-07，issue IL146I「一直卡在宝箱结算画面」）：新增 `labTreasureBox(press)` —— 5F Boss 宝箱开封结果页（顶框 DialogCommonFullSize）的「关闭」直调；走 PartsDialogLabyrinthTreasureBoxResult.closeButton@0xA8 零遍历，closeButton 延迟显示则报 found=true/pressed=false 让 Kotlin 点中心等下一轮。★cs182（2026-12-07）：新增 `labMapCoin`（地图 HUD 金币，PartsLabyrinthMapMenu.coinLabel）与 `labEnhanceNodes`（LabyrinthTempData.ReinforcementNodeList@0xC8 + ReinforcementPoint@0xC0）—— 分数上限要"提前"知道金币和阿尔法强化节点，不能再靠商店价格反推。★cs180（2026-12-06，用户"战斗结束有时候会卡一下"）：`battleResultPath` 新增 `fixedOnly` 参数 —— 认出结算页后的头 [RESULT_FIXED_ONLY_MS]，**只走固定路径（4~16ms）不许进 d~h 那六条壳内扫描**；实测那些扫描在"结算壳刚创建、按钮还没铺"的窗口里要 1.1~3.0s，把单通道占死（`battleResultPath 已等 2449ms` + gameFocused/viewId 超时）= 卡一下。★cs175（2026-12-06，用户"用 hook 找到 4.0 的来源"）：实测修正 —— 4.0 的来源是 **`BattleTimeScale.speedUpRate`(+0x2C)**（不是 `baseTimeScale`：cs174 实测 base 恒 1.0、写 60 结算又被游戏改回 1.0，而 rate=4/flag=1/quad=1，hook 抓的值 = rate × 缓动系数）；`labBaseTs(v, vRate, vQuad)` 改为可分别写 base/rate/quad。   // ★cs171（2026-12-06）：新增 `labTsDis(startRva, callRva)` —— **从方法入口线性反汇编**到调用点，列出末尾指令与该方法内所有 `[rip+…]` 浮点常量（判定 4.0 是硬编码还是字段读取）。cs170 的"从调用点反向回溯"实测解出垃圾指令（x86 变长无法可靠对齐），已弃用。★cs170（2026-12-06）：`labTsTrace` 的调用点诊断。★cs169（2026-12-06，用户"hook 的本来目的是找出 4.0 的来源"）：`labTsHook` 加统计（calls/nullArg/游戏写入值直方图）；新增 `labTsTrace(on,max)` / `labTsTraceDump` —— 游戏每次把 timeScale 写回 4.0 时抓调用栈（`Thread.backtrace`），按调用点去重打印 `libil2cpp.so+0x…`，可直接对 `dump.cs` 的 `// RVA:` 查方法名；并在调用点前 64B 里找 `movss xmm0,[rip+disp]` 把常量值读出来（判定 4.0 是硬编码还是字段）。★cs168（2026-12-06，用户指定"做一下 hook 试试"）：新增 `labTsHook(on,target)` —— 照 pcrtool `ub_booster.js` 的写法挂 `UnityEngine.Time.set_timeScale`：onEnter 记入参、onLeave 用 NativeFunction 补写目标值（不改寄存器），`forcing` 防重入、只在 `BattleManager.gameState==PLAY` 且入参>0 时动手；hook 只装一次不 detach，App 侧按战斗开始/结算翻标志；装不上就回退 1s 抢写。★cs167（2026-12-06）：新增 `labBmSpeed(v)` —— 读写 `BattleManager+0x164 settingBattleMaxSpeed`（int，游戏自带 4）与该类的 `+0x160 ChangeSpeedOverwriteFieldCounter`；实验目标=让游戏自己维持我们想要的战斗速度、省掉 1s 抢写。只在本场战斗实例上写，`v=null` 只读。★cs166（2026-12-06）：新增只读 `labTimeProbe` —— 一次读全 `UnityEngine.Time` 的 timeScale / deltaTime / unscaledDeltaTime / maximumDeltaTime / time / realtimeSinceStartup / frameCount，用来解释"timeScale 写 60 和写 10 差多少"（实测：60 真生效、≈62×，无 maximumDeltaTime 上限；同关卡 60 比 10 快约 1.8×，天花板是"按帧推进"）。★cs165（2026-12-05）：`labTimeScale` 加第二参数 `detail`（读 `BattleManager+0x152/0x154` 的 `isSpeedMode`/`isBattleSpeedQuadruple` 与 `gameState`）；新增 `labBmFields` —— 一次性 dump BattleManager 全部字段（名/偏移/float/int），用来找"进战斗 timeScale=4.0"的来源。★cs164（2026-12-05）：新增 `labTimeScale` —— 直调 `UnityEngine.Time.set_timeScale`（读 get 回读校验），战斗内保速（App 侧 1s 一次回读、被改回就重写），**不用 hook**（pcrtool ub_booster 的等价直调版）；实测 PCR 进战斗自身 `timeScale=4.0`（自带 4 倍速）且会**反复写回 4.0**（一场 9s 战斗被改回 5 次）⇒ 只写一次无效。安全阀：入参非有限/≤0 一律按 1.0、写前读到 ≤0/NaN 拒写；入参 null = 只读。★cs163（2026-12-05）：`_labDefineDataAll` 的 `view+0x120` 候选加 `getViewId()===264` 闸门 —— 结算页那一刻当前 view 是 ViewBattle(29)，`_findVM` 快路径必然失败 ⇒ 掉进匿名堆扫描（实测 2964ms/次、一会话 118 次，且 100% 未命中），占住单通道 ⇒ 直调排队到 3128ms、viewId/gameFocused 全超时 = 用户"结算页卡死"。地图页（含三选一弹窗，view 仍 264）行为不变，结算页只写 Instance（cs158 已认定它为活对象）。★cs162（2026-12-05）：浮点比较加 ε（`0.05f` 转 double 是 0.0500000007 ⇒ 原来每步都判成"需要写"、日志每条都打"原 0.05s"）⇒ 现改为 `> want+1e-4`、`> 1e-4`，幂等真正生效。★cs161（2026-12-05）：**撤掉 cs160 的选卡间隔钩子** —— 实测挂 `DialogLabyrinthSelection.playInAnimation` 的 MethodInfo 指针**一次都不命中**（`钩子=0`，IFix 替换体让直接调用不走该地址），且日志证实 `DefineData+0x28` 在"结算页→选卡页"之间会被游戏自己写回 0.1s、页面打开时立刻消费 ⇒ 事后补写只能压入场动画，100ms 先后出现无法稳定消除。保留 cs159 的 `labSelDelayZero`（预清）与 `_labDefineDataAll`（两候选都写）。★cs159（2026-12-05）：`_labDefineDataAll` —— 把 `LabyrinthDefineData` 的**两个候选**（单例 Instance / `ViewLabyrinthMap+0x120`）都写上，并回报各自改前/改后值（实测两者值会不一致，猜哪个是活的会打空）；`labMapMoveSpeed`/`labSelDelayZero` 均改为写全部。★cs158（2026-12-05 实测修正）：`_labDefineDataPtr` 改成**优先单例 Instance**（地图视图 +0x120 在换局/重建后可能是旧对象：读到 0 而真值已回 0.1，导致"预清"打空）；另 `labSelDelayZero` 改为**每次结算投递前都补一次**（越接近页面创建越好）。★cs157（2026-12-05 用户反馈："战后三选一有时候三张卡还是先后出现，像连续亮起的信号灯"）：新增 `labSelDelayZero` —— 只写 `LabyrinthDefineData+0x28`（卡与卡的出场间隔）清零，用于**页面创建之前**提前投（结算页点下一步前 / 地图节点确认前）；事后写 0 只能压入场动画，消不掉已排进协程的先后间隔。另把 DefineData 定位抽成 `_labDefineDataPtr()`（view+0x120 → Instance 两档）。★cs156（2026-12-05 用户："地图前进的动画可以加速吗"）：新增 `labMapMoveSpeed` —— 把 `LabyrinthDefineData+0x18`（MoveAnimationParam）的 `AnimationTime@+0x10` 写到 0.05s，地图上「前进」走位瞬间到位（幂等，每步前进前调一次；**不写 0**，会除零 NaN）。★cs155（2026-12-05 用户）：新增 `labCharaPageProbe` —— **初始选角色页的正识别**（只查最上层对话框子树里有没有 `PartsDialogLabyrinthTicketAcquireCharacter`，<1ms），替代"状态=1 且不是 Selection/Failed 就当它"的减法；上层用它把这页从"通用弹窗壳"里摘出来，省掉每轮 `dialog()` 整树扫描（实测 579+558ms/页）。★cs154（2026-12-05）：新增 `labSelSpeedup` —— 三选一/事件 n 选 1 页**出场提速**（壳+每卡 Animator.speed、`EventSelectPartsInDelayTime`→0），只写内存不点东西。★cs153（2026-12-04）：删掉 cs152 加在 `labGuildScrollTo` 上的诊断读数（`x0/x1/cnt/svCls`）—— 探针用完即删，只留返回值本身。★cs151（2026-12-04）：**probe 模式的 `ok` 改成"按钮在且有可执行 onClick"** —— 原来 probe 恒回 ok=false，调用方（`InGameReroll.tapStartConfirm`）拿 ok 判"按钮还能不能点"，于是 `enabled=true` 也被判成"已受理、不补投"，最后误判"卡在加载中"杀进程（实机 START_PROBE ok=false enabled=true）。★cs150（2026-12-04）：**子树缓存加内容签名 + 没命中丢缓存重走一遍** —— `_rootWalkNodes` 原来只校验根指针，而 `DialogArea` 的 Transform 整页不变 ⇒ 新弹的确认框在 TTL(1500ms) 内读不到节点：实测验 `pressNode("^TwoButtonRight$", root="dialog")` 要 **4 次尝试/1536ms**（`waitDlgBtnSet` 走字段读早就看见了）⇒ "点完撤退确认前卡 1.5s"的真凶。现在 `dialog` 这层用"最上层对话框 GameObject 指针"当签名，换框即失效；`_findNodeP` 再补一遍"没命中就丢缓存重走"。★cs149（2026-12-04）：新增 `_btnGate`（同源闸门：读 CustomUIButton 的 `isEnabled`/`isCollider`，真点击走的就是这一层，直调原先整个绕过）——`_pressCompNow` 恒回传 enabled/collider，**只有调用方 gate=true 才拒投**（`blocked=true` + err「按钮当前不可用（isEnabled=false）」）；本期只开刷开局（pressStepWait/pressStartBtn），MazeLoop/Navigator 未开；`_btnCompPressNow`（事件页）/`_pathBtnNow`（固定路径）只回传不拦。★cs148（2026-12-03）：新增 `labGuildPress(name)` —— 公会卡「选择」按钮按**对象字段**直调（`PartsLabyrinthGuildSettingPlate+0x50` 的 CustomUIButton → onClick→EventDelegate.Execute），与卡片可见性/滚动位置无关，替代坐标点卡（用户："改直调后直接 expect 确认框"）。★cs147（2026-12-03）：新增 `labGuildScrollTo` —— 公会选择页（263）滚动条定位（`ViewLabyrinthGuildSetting+0xD0` 控制器的 `SetScrollBarValue(v)`，v∈[0,1]），替代真实 swipe 找公会卡（用户："拖到显示对应公会可以设滚动条"）；未实机验证。★cs146（2026-12-02）：新增 `labMapRetireBtn` —— 地图 HUD「撤退」**轻读取**直调（ViewLabyrinthMap → GetComponentInChildren(PartsLabyrinthMapInformation) → onClickRetireButton，零遍历）；原先按名字直调走整树遍历（600+ 节点 ≈2.2s/次，实测撤退链 2270/2277/2288ms）。★cs145（2026-11-29）：`footer` 根**彻底去掉缓存** —— 新增 `_footerCandidates()`，每次调用现算 `UI Root` 下的 `PartsFooter*` 候选（2 次 get_parent + 十几次 GetChild，十几 ms），`_findNodeP` **逐个候选扫**、命中即停。缓存版本会指到别的视图的 PartsFooter（名字对、里面没按钮）⇒ `冒险` 四根全 0、退化整树 821ms + 坐标点。★cs144（2026-11-29）：`_findNodeP` 在 `footer` 根"没命中"时**丢弃缓存重解析一次** —— 实测 HOME 上四根全 0 的根因是 `g_footerTr` 指向另一个视图的 PartsFooter（子树非空但没有目标按钮，cs139 的"子树非空"校验挡不住）。★cs143（2026-11-29）：`footer` 定位加**诊断日志**（`[footer] 拿不到 PartsFooter {…}` 打出 vm/view/父名/UI Root/子节点清单），定位 HOME 上为什么四根全 0。★cs142（2026-11-29）：`footer` 根改**结构定位** —— 原来靠一次 `_walkNodes()` 全树按名字找 `PartsFooter`，树没建好/遍历失败就返回 null ⇒ HOME 上 `pressByName` 四根全 0、退回 `findList 821ms` + 坐标点。现在优先走 `当前View.get_parent`(=ViewsArea) → `get_parent`(=UI Root) → 子节点里找 `PartsFooter`（4~6 次调用），全树只作最后兜底。★cs141（2026-11-28）：新增 `pressEnsure` —— 直调派发钩子**提前预热**（实测第一次 pressNode 因钩子未装而失败，调用方退化到全树查找+坐标点）。★cs140（2026-11-28）：新增 `pressStartBtn` —— 259「出发」按钮的 GameObject（labyrinth_thumb_start）上没有按钮组件，真按钮在 `ViewLabyrinthTop.challengeButton(+0xE8).Button(+0x10)`（CustomUIButton）⇒ 按字段直调，不再靠坐标点（实测坐标点在原生页盖住时全打空）。同时把 `_pressNow` 的触发段抽成 `_pressCompNow` 复用。★cs139（2026-11-28）：`_subtreeRoot("footer")` 的缓存加"还活着吗"校验 —— 回标题再登录后 `g_footerTr` 可能仍指着上一局的旧 PartsFooter（子树无活跃节点）⇒ `findNode/pressNode(footer)` 全 0、`冒险` 退化成整树查找+坐标点（实测 64 次里只有 3 次直调成功）。现在命中缓存前先走一遍子树，空就丢弃重找。★cs138（2026-11-24）：购买确认框加 4 条结构路径(ShopBuyInfo|ItemName/Top/CoinBefore/CoinAfter) + labLabelAt RPC 只读文本，供点确认前做"清单 vs 框内展示"一致性校验。★cs137（2026-11-22）：labExCheckSet 探测定案——set_value(v) 后必须再触发按钮 onClick(onChangeToggleValue) 才真正生效（之前只 set_value⇒显示勾了但游戏没替换装备/没记住）。★cs136：labExCheckSet 回退 set_value（Set 触发 onChange 出问题）；换区加速回退 inAnimation 上升沿触发（区尾节点触发实测没生效）。★cs135：①labExCheckSet 改 UIToggle.Set(bool) 触发 onChange（set_value 不走事件⇒游戏不记住勾选）；②换区加速挪到主循环所有 continue 之前（区尾 BOSS 节点不经过 handleMove）。★cs134：删临时 labVictoryProbe；换区加速的 set_speed 方法指针按 class 缓存、去掉 get_speed 读回。★cs133：labVictoryProbe 写 motionSpeed 改用开头已验证有效的 mo（cs131 重取拿到未建好的新 PlayData）。★cs132：labMapTransitionSpeed 加指针缓存（应对转场组件动态创建、旧区结束提前播）。★cs131：labVictoryProbe 实验写 FlMotion._motionSpeed@0xFC 并读回验证。★cs130：labMapTransitionSpeed 扩成换区三段（trans/area/result）一起设速。★cs129：①labMapTransitionSpeed 改直读 AnimatorFunction+0x20 字段（原 get_animator 大小写错 ⇒ no-animator）；②labVictoryProbe 改探 DialogFlatoutPlayer（Flatout 引擎，原找 VictoryAnimation 错类）。★cs128（0.7.12 首局实测复盘）：①lab 屏判定改**真同源**（直接复用 labResultSnapshot().which——cs127 硬编码 +0x248/+0x250 读错套偏移，②屏仍被判成「下一步」白投）；②battleResultPathBtn 头部对 DialogLabyrinthResult 壳优先快查（此前 a~g 全 miss ~3.5s，把 app 侧 4s 直调窗口耗光 ⇒ 直调投不出去）。★cs126：isExecChoiceAnimation 闸门首版 + 跳过 spineDrama 闸门（22:44 实测早点选卡 → EVENT_EFFECT 卡死 60s+）。★cs125（2026-11-22）：新增 labSpeedup —— LabyrinthDefineData 单例演出时长压到 0.05s（②屏滚分/三块逐个/关闭按钮等待/宝箱落下），替代"结算后点屏幕中央"的盲点加速。★cs121（2026-11-20）：`labMapBusy` 补充诊断信号 —— `PartsLabyrinthMapTransition+0x28 inAnimation`（**换区过渡动画真实播放标志**）+ partsMap/phase/anim 的 active + isMapViewMode/isMoveEventNotFired/isForcePlayPanelClear。★cs120（2026-11-20）：`labCharaPagePress` 支持**uid 数组** —— 同一个游戏线程任务里连续点完（仿编组页"一次全点"），3 个角色从 ~845ms 降到 ~200ms。★cs119（2026-11-20）：新增 `labMapBusy` —— 读 `ViewLabyrinthMap` 的协程句柄 +0x100 unitMoveIE / +0x108 areaChangeMapSlideIE（**换区动画**）/ +0x110 mapModeFinish，动画期间不点节点/不重复点确认。★cs118（2026-11-20）：新增 `labShopScrollTo(v)` —— `DialogLabyrinthShop+0x100 controller.SetScrollBarValue(v)`，4 层 3×3 商店用 1.0 滚到底再直调第 3 行（替代真实 swipe）。★cs117（2026-11-20）：开局选角色页直调 `labCharaPagePress(kind,uid)` —— 卡片走 `onClickUnitIconCallback(IUnitIcon)`、「去邀请」走 `onClickDecideButton()`，按 uid 在滑窗内定位、不投坐标。★cs116（2026-11-20）：新增 `labMoveReady` —— 按 `PartsLabyrinthPanel+0x90 panelState==4` 判"地图上至少有一个可前往节点"（真·回到地图，解决事件结算空窗期误判）。★cs115（2026-11-20）：`_evFindLive(needList)` —— 跳过按钮不再要求"卡片列表非空"（演出页列表可能为空，原来会掉回文本搜索+tap）。★cs114（2026-11-20）：事件页直调 —— `labEventPress(i)` 按卡片 selectButton(+0x80) 指针触发 onClick、`labEventSkip()` 按 dramaSkipButton(+0x160) 字段直取，屏外一律拒（不再文本搜索/坐标 tap）。★cs113（2026-11-20）：回退 cs112——实测屏外(decideY=819)直调虽能触发却把卡片卡在动画里⇒补点⇒205，恢复"不在屏内就拒"+Kotlin 层 !onScreen 等落位闸门双保险。★cs112（2026-11-20，已回退）：去掉"不在屏内就拒"。★cs111（2026-11-20）：补 4 层 3×3 商店第 3 行 `ShopBuy|Buy2_0/1/2` 直调路径（不上滑直调 r2c1/r2c2）。★cs110（2026-11-19）：**并入 feat/direct-trigger**（直调 pressNode / pathTrace / 编组直调 / 商店直调）+ 保留 master 的 failnext 与"每候选都带路径"。★cs109（2026-11-19）：补 BOSS 胜利页样本 + 与普通战的差异注释（普通战 NextButton 直调假成功、必须 tap；BOSS 两页直调真有效）。★cs108（2026-11-19）：补 BOSS 失败页样本注释（`DialogLabyrinthExResult` + 「重新挑战」+ onExit 直调成功）。★cs107（2026-11-19）：编组页**滚动预热** `labPartyScrollPrime`（进页面后 SetScrollBarValue 0.5→0.9，把虚拟池格子累积创建出来，之后 add 任意角色不用再滚）。★cs106（2026-11-18）：**撤人改从队伍区（`plate+0xC8`）取 UnitIcon** —— 不依赖虚拟角色池是否滚到目标，5 人常驻可见；`_partyWarm` 按 kind 分别扫队伍区/池子。★cs105（2026-11-18）：编组页批量直调**去掉每件固定开销** —— `partyUnitIdOfIcon` 类名按类指针缓存、`_partyPressIcon` 复用批次 abs（不再每件 `_partyAbs` 重扫子树）、预热凑齐目标即停、`wasChecked` 改为 `opts.checked` 才回读；日志加 `msAbs/msWarm/msPick/msPress`。★cs104（2026-11-18）：编组页加/减角色改**串行链 + 帧级间隔（`job.notBefore`）+ 预热 + 批次内 abs/uid 复用**（`labPartyPress`，5 人 200~300ms、无重复）；`pressNodePoll` 尊重队列自标的 `pending`；`_findMethodNP` 记忆化。★cs103（2026-11-18）：**特别装备三连页直调** —— `labExPress(key)` 按页内语义定位后压 `CustomUIButton.onClick`/无参 `OnClick()`（③页排序项是 `PartsUnitSortTypeToggle`，走后者）；`labExBtn` 的按钮对象新增 `btnPtr`（组件指针）；新增 `labPartyBtn(decide|cancel|exequip)`。★cs102（2026-11-18）：编组页**加/减角色直调**（`labPartySlots` 轻读 + `labPartyPress`）—— 加 → `PartsPartyEditScrollController.onClickUnitIcon(UnitIcon)`，减 → `PartsPartyEditPlate.onClickUnitIcon(UnitIcon)`；全程按 unitId 定位、参数必须是 UnitIcon、定位在游戏线程内做；已选状态读 `CheckIcon(+0x88).active`。★cs101（2026-11-16）：地图节点改为**按 BlockId 直调**（`pressPanelStart`/`panelLocate`，复用 `_moveLocate` 定位，UIButton.onClick 优先、`onPanelButtonClick` 兜底）。★cs100（2026-11-15 · feat/direct-trigger）：新增 `pressNodeStart/pressNodePoll/pressState` —— **直调按钮**（常驻派发钩子挂 UICamera.Update + onClick→EventDelegate.Execute，两段式 RPC，替代 root 点击的第一步，尚未接入 MazeLoop）。★cs99（2026-11-12）：`labStartBtn` 取 Transform 改走 `Component.m_GameObject(+0x10)` → `GameObject.get_transform`（直接 `Component.get_transform` 实测 no-tr），并回传 btnCls/goCls/trCls 诊断。★cs98（2026-11-12）：新增 `labStartBtn` —— 259「出发」按钮字段直取（`ViewLabyrinthTop.challengeButton +0xE8` → 坐标，零遍历、零学习）。★cs97（2026-11-12）：新增 `_subtreeRoot("footer")` —— 底部导航层 `UI Root/ViewsArea/PartsFooter(Clone)`（HOME 的 `ButtonQuest` 父链实测），导航不再走整树兜底。★cs96（2026-11-12）：`findListPath` 支持**无根**（从 DialogArea 一路 get_parent 到 UI 顶）—— 用来定位"不在 view/layer/dialog/top 里"的按钮（HOME 的 `ButtonQuest` 各根全 0）。★cs95（2026-11-11）：`initIl2Cpp` 以 **domain 可用**（`il2cpp_domain_get()` 非空）作为就绪判据 —— 映射≠初始化完成；配合注入侧去掉固定 6s 静置，改由 agent 轮询就绪（Kotlin 最多等 30s）。★cs94（2026-11-11）：商店 slots **收全部** PurchaseButton（不再只收 onscreen）——屏外/半露按钮被丢会令槽位序号错位，`vis` 改按面板裁剪区判定。★cs93（2026-11-11）：`_topDialogGo(preferOverlay)` —— 商店链优先取叠加在 `DialogLabyrinthShop` 之上的确认框（商店节点索引反而更大，会把「购买完毕/角色加入」盖掉）。★cs92（2026-11-11）：新增 `labShopItems` —— 只读货架 lineup 字段（rewardId/price/isSold/availability，3~5ms），给「买完链内确认已售」用。★cs91（2026-11-11）：新增 `labDlgKids` —— 只读 DialogArea 全部直接子节点名+active，排查「角色加入」框为何不被 `_topDialogGo` 识别。★cs90（2026-11-11）：labShop 增 `resetCount` —— 读 LabyrinthTempData.ShopResetCount(+0x128)，判断本店**已刷几次**（get_resettableNum 刷新后不减，更像"上限"）。★cs89（2026-11-10）：新增 `labDlgBox` —— 弹窗箱体轻读（指针 + 关闭/出现 tween + 7 个按钮槽位，~5~8ms），给商店「新框出现 → 点确认 → 开始消失 → 下一个框」动画链用。★cs88（2026-11-10）：商店读取**不再用跨轮实例缓存** —— 每拍从当前最上层对话框现取 `_compSelf/_compInChildren`（刷新后不再读到刷新前的货架）；顶层是商店但 lineup 未填 ⇒ 直接回未就绪、不回退旧实例。★cs87（2026-11-10）：新增 `labDlgPair` —— 通用确认框**出现**轻读（`_topDialogGo` 的 GameObject 指针 + TwoButtonLeft/Right，2~4ms），给"点地图节点 → 是否前往"两步确认用。★cs86（2026-11-09）：`labGuildCards` 增加 `W`/`H`（屏幕宽高）—— 上层据此过滤**右越界**的卡（实测拉比林斯 x=2447 > 1920 被当成可见 ⇒ 点出去白等 1.8s）。★cs85（2026-11-09）：`labGuildCards` 不再用 `_ndXY.onscreen` 丢坐标 —— 半露卡（最左那张）的 departureButton 会投影到 x<0，之前被当成"不在可见区"⇒ 白拖一屏再拖回来；现在照给坐标 + `on` 标记，由 Kotlin 侧决定。★cs84（2026-11-09）：`dbgGuildCards` 转正为 **`labGuildCards`** —— 公会选择页卡列表字段直取（ViewManager→ViewLabyrinthGuildSetting+0xD0→scroll+0x20→wrap+0x30→mChildren+0x58），真机实测 **9ms**（原 findList 500~916ms），并带每卡 guildNameLabel 文本，可按名字选公会而不是"第 N 张"。★cs83（2026-11-09）【调试用·测试完请删除】：`dbgGuildCards` 修正 —— 上一版 `klassNameOf(GameObject)` 恒为 "GameObject"，改成读**节点名**；卡组件先 `_compSelf` 再 `_compInChildren`；新增 `cardKlassFound` 便于判断是不是类名找错了。★cs82（2026-11-09）【调试用·测试完请删除】：新增 `dbgGuildCards` —— 公会选择页（263）卡列表结构探针：ViewManager→ViewLabyrinthGuildSetting(+0xD0 controller→+0x20 scroll→+0x30 wrap→+0x58 mChildren)，每卡读 guildNameLabel(+0x40)/departureButton(+0x50)/clearedDifficultyObject(+0x20)，外加 LabyrinthTempData(+0xF0) 的 GuildId/Difficulty/SelectDifficulty。为了把 `findList("DepartureButton")`（~800ms 全树遍历）换成字段直取。★cs81（2026-11-09）：三选一探针改为**并进 probeState**（probe 按 150ms 节奏跑、每次读取顺带带回 proc/tween/selNum，不再同步阻塞采样）；三选一探针 RPC 由 `debugSelTrace` 转正为 `labSelState`（含 started/factor/closing）。★cs80（2026-11-09）：`labDlgClosing` 取组件改为 **DialogCommonAbstract 优先、DialogBase 兜底** —— `DialogLabyrinthSelection`（三选一页）是 DialogBase 直接子类，原先只按 DialogCommonAbstract 找会整个漏掉，读不到它的退出 tween/isProcess。配套 `debugSelTrace` 补 proc/tw。★cs79（2026-11-09）【已于 cs81 转正为 labSelState】：新增三选一页采样 `PartsLabyrinthSelectionItemView.selectionNum@0x38`、卡片列表长度、游戏显示的剩余数文本(+0x138)、剩余数 UI 是否显示(+0x130)、每卡 unitChoiceIndex(+0x98)，用来确定 selectionNum 是"已选数量"还是"选中下标"及其响应速度。★cs78（2026-11-09）：`labDlgClosing` 失败时标 `path=err`（调用方据此区分"读失败"与"窗口没了"，读失败绝不当成"已离开"）；`tapAndCheck` 阶段 1 改为**单次快照探针** `probeState`（top 与判据同源，少一次 RPC，也避免两次读之间的状态错位）。★cs77（2026-11-09）：新增 `labDlgClosing` —— 通用弹窗「关闭已启动」轻读（退出 tween 的 mStarted/factor，零 hook、3~6ms），替代"等窗口消失"当"这一下点生效了"；实测整页到 +800ms 才消失、退出 tween +200~300ms 就启动。★cs74（2026-11-09）：新增 `labDlgBtn` —— 通用弹窗按钮按 `DialogCommonAbstract +0x118` **字段直取**（零遍历，30ms 级），替代 `dialog()` 的 DialogArea 子树遍历（冷 0.5~0.6s / 大页 3~3.9s）；门票三选一两连弹改用它现取坐标。★cs73（2026-11-08）：`labStatusLite` / `labSnapshot` 补 `guildId`（`LabyrinthTempData+0x1C`）—— 局内刷"已在迷宫里要不要沿用"要核对公会，否则手动开着 A 公会的局、配置是 B 公会时会直接沿用、跑完当成 B 公会的成绩。cs72（2026-11-08）：**"最上层"只剩一个实现 + 根没了不再扫全树** —— ①`_topDialogTr`（`findList(...,"top")` 的根）改为复用 `_topDialogGo`，不再自己写一遍判据（原来有 3 份实现，正是 EX 三连页多点/点错的根源）；②`_rootWalkNodes` 的遍历缓存**加校验"根是不是同一个"**（原来只看 key ⇒ `"top"` 这个根会变，1.5s 内会把上一个对话框的子树当成当前的返回）；③新增 `_walkForRoot`：**显式给了根却取不到（如当前没有对话框）⇒ 返回空，不再退化成全树**（`findList(…,"top")` 实测 2633ms → 3ms；而且全树会捞到别处的同名节点）。cs71：**读取全面"按需"** —— ①新增 `labExBtn(key)`：EX 三连页只读**要点的那个按钮** + 当前签名（不再读整包：整包会把 setting 的 4 行文字/复选框、sort 的 11 个 toggle 文字都过一遍，纯浪费）；②新增 `labExtra()`：非分派字段（eventId/questId/eventResultId/effectNum/curChoice/remainChoice + LTD choices）拆成独立读，handler 要时才调；③`labStatusLite` 补 `next`（移动分支用，一次内存读）。cs70：**EX 整包读的按钮改按字段取**（DialogFundationObject：twoLeft 0x48 / twoRight 0x58 / threeLeft 0x70 / threeCenter 0x80 / threeRight 0x98，经对话框组件 +0x118 foundationObject），**不再遍历整棵子树**（①页遍历要 350ms+）。cs69：labExEquip(full, only) 只投影要点的那个；cs68：**"当前最上层"统一成一个实现**（_topDialogGo）—— ①_exeqFind 只查**最上层那一层**、**绝不往回退**（回退会永远读到下面那层仍 active 的①页 ⇒ 签名不变 ⇒ 误判"没生效"⇒多点⇒点错按钮）；②签名里带**最上层容器名**（"页面切了"能立刻看见）。cs67：去掉 agent 侧坐标"稳定化"（Thread.sleep 堵死单通道）；cs64：_findExTopPart 组件查找缓存；cs63：labExEquipSig 轻量签名读
 // ★cs62（2026-10-22）：新增 battleSettingsStart/Poll（战斗设定只读；getter 是 IFix 模板 ⇒ 投递游戏线程执行）
 // ★JS 侧详细日志开关（2026-10-11 加）：默认关。
 //   关掉的是"每次调用都会打、但正常情况没信息量"的那几条（如 findMap 的"跳过堆扫描"、
@@ -8040,20 +8120,20 @@ function labSummonUnit() {
     if (!ltd || ltd.isNull()) { res.err = "还没抓到 LabyrinthTempData 实例"; return res; }
     res.ltd = String(ltd);
     try {                                      // ① 状态里的 itemId / 已选 / 剩余（权威）
-      const st = ltd.add(0xE8).readPointer();
+      const st = ltd.add(_offOf(ltd, "<LabyrinthStatus>k__BackingField", 0xF0)).readPointer();
       if (ptrOk(st)) {
         res.itemId = decOI(st.add(0x14));
         res.cur = decOI(st.add(0x88));
         res.remain = decOI(st.add(0x94));
       }
     } catch (e) {}
-    if (!res.itemId) { try { res.itemId = ltd.add(0x188).readS32(); } catch (e) {} }   // ② 兜底
-    for (const r of enumDict(ltd.add(0x130).readPointer())) {
+    if (!res.itemId) { try { res.itemId = ltd.add(_offOf(ltd, "<SummonUnitItemId>k__BackingField", 0x198)).readS32(); } catch (e) {} }   // ② 兜底
+    for (const r of enumDict(ltd.add(_offOf(ltd, "<SummonCandidateUnitIdDictionary>k__BackingField", 0x138)).readPointer())) {
       res.all.push({ itemId: r.key, unitIds: _intListOf(r.val) });
     }
     for (const it of res.all) if (it.itemId === res.itemId) res.cands = it.unitIds;
     if (!res.cands.length && res.all.length === 1) res.cands = res.all[0].unitIds;
-    try { for (const r of enumDict(ltd.add(0x1A0).readPointer())) res.viewKeys.push(r.key); } catch (e) {}
+    try { for (const r of enumDict(ltd.add(_offOf(ltd, "<UnitDataForViewDictionary>k__BackingField", 0x1B8)).readPointer())) res.viewKeys.push(r.key); } catch (e) {}
     if (!res.cands.length) {
       res.err = "候选表为空（itemId=" + res.itemId + "，表里 " + res.all.length
                 + " 项）—— 以 labCharaGrid 逐格读到的 unitId 为准";
@@ -9370,26 +9450,7 @@ function _dispInstall() {
   return false;
 }
 
-/** 字段偏移（含父类，最多 depth 层）；-1 = 没有该字段。按类指针记忆化。 */
-const g_fieldOff = Object.create(null);
-function _fieldOff(klass, name, depth) {
-  const key = String(klass) + "/" + name;
-  if (g_fieldOff[key] !== undefined) return g_fieldOff[key];
-  let c = klass, d = 0, hit = -1;
-  while (c && !c.isNull() && d < (depth || 6)) {
-    const it = Memory.alloc(Process.pointerSize); it.writePointer(ptr(0));
-    while (true) {
-      const f = g_il2cpp.class_get_fields(c, it);
-      if (!f || f.isNull()) break;
-      let nm = ""; try { nm = g_il2cpp.field_get_name(f).readUtf8String(); } catch (e) {}
-      if (nm === name) { hit = g_il2cpp.field_get_offset(f).toNumber(); break; }
-    }
-    if (hit >= 0) break;
-    c = g_il2cpp.class_get_parent(c); d++;
-  }
-  g_fieldOff[key] = hit;
-  return hit;
-}
+// （g_fieldOff / _fieldOff 已上移至 g_il2cpp 定义处，供全脚本复用）
 
 /** 方法参数个数（`il2cpp_method_get_param_count` 本构建可能没导出 → -1 = 未知） */
 let g_paramCntFn = null, g_paramCntTried = false;
@@ -9857,7 +9918,7 @@ function _labDefineDataAll() {
     //   只会掉进**匿名堆扫描**（实测 2964ms/次、一会话 118 次、100% 未命中），把 agent 单通道
     //   占住 3s ⇒ 结算「下一步」直调排队 3128ms、viewId/gameFocused 一起超时（用户"结算页卡死"）。
     //   结算页那边本来也扫不到，只写 Instance 正是 cs158 认定的活对象 ⇒ 语义不变、省 3s/结算。
-    if (getViewId() === 264) {
+    if (getViewId() === viewIdOf("LABYRINTH_MAP", 265)) {
       const ltd = _findLTD();
       const vm = ltd ? _findVM(ltd) : null;
       if (ptrOk(vm)) push(vm.add(0x120).readPointer(), "view+0x120");
@@ -9869,6 +9930,7 @@ function _labDefineDataAll() {
 
 rpc.exports = {
   viewId: _rpcSafe(function () { try { return getViewId(); } catch (e) { return -999; } }),
+  eViewIdMap: _rpcSafe(function () { return getViewIdMap(); }),
   ready: function () { return !!g_il2cpp; },
   jsBuild: function () { return JS_BUILD; },        // attach 时打印，确认跑的是哪一版
   // ── ★选角色页（2026-10-11 定案，精准读取；不再有扫描/hook/差分）──
@@ -10887,13 +10949,13 @@ rpc.exports = {
       for (let i = 0; i < count; i++) {
         const panel = _listItem(listObj, i);
         if (panel.isNull()) continue;
-        const pd = panel.add(0x70).readPointer();
+        const pd = panel.add(_offOf(panel, "<PanelData>k__BackingField", 0x78)).readPointer();
         if (!ptrOk(pd)) continue;
         const mi = pd.add(0x10).readPointer();
         if (!ptrOk(mi)) continue;
-        const rec = { blockId: decOI(mi.add(0x34)), panelState: panel.add(0x90).readS32() };
-        // ★currentAnimationName @0x78（String）：selectable_in = 正在点亮入场，selectable_idle = 稳定可点
-        try { const s = panel.add(0x78).readPointer(); rec.anim = ptrOk(s) ? (_str1(s) || "") : null; } catch (e) {}
+        const rec = { blockId: decOI(mi.add(0x34)), panelState: panel.add(_offOf(panel, "panelState", 0x98)).readS32() };
+        // ★currentAnimationName（12.6.1: @0x80）
+        try { const s = panel.add(_offOf(panel, "currentAnimationName", 0x80)).readPointer(); rec.anim = ptrOk(s) ? (_str1(s) || "") : null; } catch (e) {}
         // ★button @0x28（CustomUIButton）.isEnabled
         try {
           const b = panel.add(0x28).readPointer();
@@ -11154,7 +11216,7 @@ rpc.exports = {
             if (ptrOk(bm)) {
               out.spd = bm.add(0x152).readU8() !== 0 ? 1 : 0;
               out.quad = bm.add(0x154).readU8() !== 0 ? 1 : 0;
-              out.gs = bm.add(0x1DC).readS32();
+              out.gs = bm.add(_offOf(bm, "<GameState>k__BackingField", 0x1EC)).readS32();
             }
           }
         } catch (e) {}
@@ -11247,7 +11309,7 @@ rpc.exports = {
       const bm = cv.add(0x100).readPointer();
       if (!ptrOk(bm)) { out.err = "no-BattleManager"; return out; }
       out.cls = String(klassNameOf(bm) || "");
-      const bts = bm.add(0x4C0).readPointer();
+      const bts = bm.add(_offOf(bm, "battleTimeScale", 0x4E8)).readPointer();
       if (!ptrOk(bts)) { out.err = "no-BattleTimeScale"; return out; }
       out.btsCls = String(klassNameOf(bts) || "");
       out.before = bts.add(0x18).readFloat();
@@ -11280,13 +11342,15 @@ rpc.exports = {
       const bm = cv.add(0x100).readPointer();
       if (!ptrOk(bm)) { out.err = "no-BattleManager"; return out; }
       out.cls = String(klassNameOf(bm) || "");
-      out.before = bm.add(0x164).readS32();
-      out.counter = bm.add(0x160).readS32();
+      const spdOff = _offOf(bm, "<settingBattleMaxSpeed>k__BackingField", 0x174);
+      const cntOff = _offOf(bm, "<ChangeSpeedOverwriteFieldCounter>k__BackingField", 0x170);
+      out.before = bm.add(spdOff).readS32();
+      out.counter = bm.add(cntOff).readS32();
       if (v === null || v === undefined) { out.after = out.before; out.ok = true; return out; }
       const want = (typeof v === "number" && isFinite(v)) ? (v | 0) : 4;
-      bm.add(0x164).writeS32(want);
-      out.after = bm.add(0x164).readS32();
-      out.counter = bm.add(0x160).readS32();
+      bm.add(spdOff).writeS32(want);
+      out.after = bm.add(spdOff).readS32();
+      out.counter = bm.add(cntOff).readS32();
       out.ok = (out.after === want);
       if (!out.ok) out.err = "write-mismatch";
     } catch (e) { out.err = String(e); }
@@ -11556,7 +11620,7 @@ rpc.exports = {
       for (let i = 0; i < count; i++) {
         const p = _listItem(listObj, i);
         if (p.isNull()) continue;
-        const pd = p.add(0x70).readPointer(); if (!ptrOk(pd)) continue;
+        const pd = p.add(_offOf(p, "<PanelData>k__BackingField", 0x78)).readPointer(); if (!ptrOk(pd)) continue;
         const mi = pd.add(0x10).readPointer(); if (!ptrOk(mi)) continue;
         if (decOI(mi.add(0x34)) === bId) { panel = p; break; }
       }
@@ -11841,7 +11905,7 @@ rpc.exports = {
         const p = _listItem(listObj, i);
         if (p.isNull()) continue;
         let s = -1;
-        try { s = p.add(0x90).readS32(); } catch (e) { continue; }
+        try { s = p.add(_offOf(p, "panelState", 0x98)).readS32(); } catch (e) { continue; }
         if (s === 4) sel++;            // SELECTABLE_FUTURE_SECTOR（可前往）
         else if (s === 0) cur++;       // SELECTED_NOW_SECTOR（当前所在）
       }
@@ -12544,7 +12608,7 @@ function _bmGameState() {
     if (nm.indexOf("ViewBattle") < 0) return null;
     const bm = cv.add(0x100).readPointer();
     if (!ptrOk(bm)) return null;
-    return bm.add(0x1DC).readS32();
+    return bm.add(_offOf(bm, "<GameState>k__BackingField", 0x1EC)).readS32();
   } catch (e) { return null; }
 }
 
@@ -12854,7 +12918,7 @@ function labSnapshot() {
       out.next = safeEnumListOI(mi.add(0x60).readPointer());
     }
   }
-  const st = ltd.add(0xE8).readPointer();
+  const st = ltd.add(_offOf(ltd, "<LabyrinthStatus>k__BackingField", 0xF0)).readPointer();
   if (ptrOk(st)) {
     out.statusType = st.add(0x10).readS32();
     out.statusTypeName = LAB_STATUS_TYPE[out.statusType] || ("?" + out.statusType);
@@ -12927,7 +12991,7 @@ function labStatusLite() {
       try { out.next = safeEnumListOI(mi.add(0x60).readPointer()); } catch (e) { out.next = []; }
     }
   }
-  const st = ltd.add(0xE8).readPointer();
+  const st = ltd.add(_offOf(ltd, "<LabyrinthStatus>k__BackingField", 0xF0)).readPointer();
   if (ptrOk(st)) {
     out.statusType = st.add(0x10).readS32();
     out.statusTypeName = LAB_STATUS_TYPE[out.statusType] || ("?" + out.statusType);
@@ -12953,7 +13017,7 @@ function labExtra() {
   try {
     const ltd = _findLTD();
     if (!ltd || ltd.isNull()) return out;
-    const st = ltd.add(0xE8).readPointer();
+    const st = ltd.add(_offOf(ltd, "<LabyrinthStatus>k__BackingField", 0xF0)).readPointer();
     if (!ptrOk(st)) return out;
     out.eventId = decOI(st.add(0x34));
     out.questId = decOI(st.add(0x28));
@@ -13741,14 +13805,14 @@ function _readChoiceCard(o, cam, mW2S, H) {
       cNum = decOI(ci.add(0x10)); rType = decOI(ci.add(0x1C));
       rId = decOI(ci.add(0x28)); rCnt = decOI(ci.add(0x34)); src = "choiceInfo";
     } else if (ptrOk(ri)) {
-      rId = ri.add(0x40).readS32();                          // PartsLabyrinthRelicIcon.itemId
+      rId = ri.add(_offOf(ri, "itemId", 0x50)).readS32();      // PartsLabyrinthRelicIcon.itemId
       rCnt = 1; src = "relicIcon";
     } else return null;
     if (!(rId > 0)) return null;                             // id 不合理 → 不是真候选卡（挡掉误命中）
     const ss = _screenOf(o, cam, mW2S);
     let bx = null, by = null;
     const btnPtrs = [o.add(0x60).readPointer()];
-    if (ptrOk(ri)) btnPtrs.push(ri.add(0x20).readPointer());
+    if (ptrOk(ri)) btnPtrs.push(ri.add(_offOf(ri, "button", 0x28)).readPointer());
     for (const bp of btnPtrs) {
       if (!ptrOk(bp)) continue;
       const bs = _screenOf(bp, cam, mW2S);
@@ -14194,7 +14258,7 @@ function labShopSnapshot(diag) {
         //   DialogLabyrinthShop.labyrinthTempData(+0x178) → ShopResetCount(+0x128)
         try {
           const ltd = d.add(0x178).readPointer();
-          if (ptrOk(ltd)) res.resetCount = ltd.add(0x128).readS32();
+          if (ptrOk(ltd)) res.resetCount = ltd.add(_offOf(ltd, "<ShopResetCount>k__BackingField", 0x130)).readS32();
         } catch (e) {}
       }
     } catch (e) { res.clipErr = "clip: " + e; }
@@ -14451,7 +14515,7 @@ function labRewardsSnapshot() {
   try {
     const ltd = _findLTD();
     if (!ltd) { res.err = "未定位 LabyrinthTempData"; return res; }
-    const ri = ltd.add(0x140).readPointer();
+    const ri = ltd.add(_offOf(ltd, "<ResultInfo>k__BackingField", 0x148)).readPointer();
     if (ptrOk(ri)) {
       const r = {};
       try {
@@ -14461,18 +14525,19 @@ function labRewardsSnapshot() {
         r.battleNormal = ri.add(0x1C).readS32();
         r.battleHard = ri.add(0x20).readS32();
         r.battleBoss = ri.add(0x24).readS32();
-        r.resultScore = ri.add(0x28).readS32();
-        r.point = ri.add(0x2C).readS32();
-        r.enhance = ri.add(0x34).readS32();
-        r.coin = _invInfo(ri.add(0x40).readPointer());
+        r.battleHell = ri.add(_offOf(ri, "<BattleHellScore>k__BackingField", 0x28)).readS32();
+        r.resultScore = ri.add(_offOf(ri, "<ResultScore>k__BackingField", 0x2C)).readS32();
+        r.point = ri.add(_offOf(ri, "<LabyrinthPoint>k__BackingField", 0x30)).readS32();
+        r.enhance = ri.add(_offOf(ri, "<EnhancePoint>k__BackingField", 0x38)).readS32();
+        r.coin = _invInfo(ri.add(_offOf(ri, "<LabyrinthCoin>k__BackingField", 0x40)).readPointer());
       } catch (e) {}
       res.result = r;
     }
     res.questFinish = _invList(ltd.add(0xB8).readPointer());
-    res.challenge = _invList(ltd.add(0x158).readPointer());
-    res.rewardInfo = _invList(ltd.add(0x168).readPointer());
-    res.normalBox = _boxList(ltd.add(0x148).readPointer());
-    res.rareBox = _boxList(ltd.add(0x150).readPointer());
+    res.challenge = _invList(ltd.add(_offOf(ltd, "<ResultChallengeRewardList>k__BackingField", 0x160)).readPointer());
+    res.rewardInfo = _invList(ltd.add(_offOf(ltd, "<RewardInfoList>k__BackingField", 0x178)).readPointer());
+    res.normalBox = _boxList(ltd.add(_offOf(ltd, "<NormalTreasureBoxRewardList>k__BackingField", 0x150)).readPointer());
+    res.rareBox = _boxList(ltd.add(_offOf(ltd, "<RareTreasureBoxRewardList>k__BackingField", 0x158)).readPointer());
     res.ok = true;
     return res;
   } catch (e) { res.err = "" + e; return res; }
@@ -14629,11 +14694,11 @@ function labNodesSnapshot(diag) {
   for (let i = 0; i < count; i++) {
     const panel = _listItem(listObj, i);
     if (panel.isNull()) continue;
-    const pd = panel.add(0x70).readPointer();
+    const pd = panel.add(_offOf(panel, "<PanelData>k__BackingField", 0x78)).readPointer();
     if (!ptrOk(pd)) continue;
     const mi = pd.add(0x10).readPointer();
     if (!ptrOk(mi)) continue;
-    const st0 = panel.add(0x90).readS32();
+    const st0 = panel.add(_offOf(panel, "panelState", 0x98)).readS32();
     // ★只给"用得到坐标"的面板算屏幕坐标（2026-10-17 性能）：`_screenOf` 是 ~3 次 invoke **每个面板**，
     //   而一张地图 70~80 个面板里绝大多数是"已走过/不可前往"（1/2/3/5）⇒ 全算一遍纯浪费（实测
     //   `[slow] labNodes 980~1790ms` 的一部分）。Kotlin 侧**只用** `panelState==4`（可前往）和
@@ -14645,11 +14710,11 @@ function labNodesSnapshot(diag) {
       if (!ss) continue;
       x = Math.round(ss.x); y = Math.round(H - ss.y);
     }
-    // ★2026-11-22 实测：`PartsLabyrinthPanel.currentAnimationName @0x78` 是"节点是否点亮"的权威标志。
+    // ★2026-11-22 实测：`PartsLabyrinthPanel.currentAnimationName`（12.6.1: @0x80）是"节点是否点亮"的权威标志。
     //   事件/遗物选择/弹窗**整个期间**可前往节点（panelState=4）的 anim 是空 ⇒ 暗、不可点；
     //   地图真正就绪后变 **`selectable_idle`** ⇒ 亮、可点。（已走=clear / 当前=current_normal_idle）
     let anim = "";
-    try { const s = panel.add(0x78).readPointer(); anim = ptrOk(s) ? (_str1(s) || "") : ""; } catch (e) {}
+    try { const s = panel.add(_offOf(panel, "currentAnimationName", 0x80)).readPointer(); anim = ptrOk(s) ? (_str1(s) || "") : ""; } catch (e) {}
     res.push({
       blockId: decOI(mi.add(0x34)), blockType: mi.add(0x40).readS32(),
       panelState: st0, x: x, y: y, anim: anim,
@@ -15093,7 +15158,7 @@ function labEventSnapshot(diag) {
   let want = null;
   try {
     const ltd = _findLTD();
-    if (ltd) { const st = ltd.add(0xE8).readPointer(); if (ptrOk(st)) want = decOI(st.add(0x34)); }
+    if (ltd) { const st = ltd.add(_offOf(ltd, "<LabyrinthStatus>k__BackingField", 0xF0)).readPointer(); if (ptrOk(st)) want = decOI(st.add(0x34)); }
   } catch (e) {}
   const pickd = cands.find(c => c.eid === want) || cands[0];
   if (!_hitEv) _instCachePut("labEvent", pickd.d);           // 首次扫描选出 → 记下来给后续轮次
