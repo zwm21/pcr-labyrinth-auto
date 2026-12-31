@@ -12885,7 +12885,7 @@ object MazeLoop {
         //   已触发过 onClick 就当作本次已投递、等页面自己变；只有 via 为空（没找到节点/组件/Execute，
         //   onClick 确实没执行）才退坐标兜底。
         fun delivered(pr: JSONObject?): Boolean =
-            pr != null && !pr.optString("via").isNullOrEmpty()
+            pr != null && pr.hasText("via")
 
         // ★★2026-11-20（用户："钓鱼结束收获用的还是 tap"）：结果/收获类单按钮弹窗**先直调**。
         //   `DialogCommonBig`(获得印记/道具/遗物) 和 `DialogCommonMiddle`(收到角色) 的 OneButtonWhite

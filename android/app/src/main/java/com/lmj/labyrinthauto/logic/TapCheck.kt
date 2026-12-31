@@ -2,6 +2,7 @@ package com.lmj.labyrinthauto.logic
 
 import com.lmj.labyrinthauto.core.AppState
 import com.lmj.labyrinthauto.frida.AgentApi
+import com.lmj.labyrinthauto.frida.strOrEmpty
 import kotlinx.coroutines.delay
 
 /**
@@ -207,8 +208,8 @@ object TapCheck {
         if (pr == null) PressOut.UNCERTAIN
         else classify(
             ok = pr.optBoolean("ok"),
-            via = pr.optString("via"),
-            err = pr.optString("err"),
+            via = pr.strOrEmpty("via"),
+            err = pr.strOrEmpty("err"),
             blocked = pr.optBoolean("blocked"),
         )
 
