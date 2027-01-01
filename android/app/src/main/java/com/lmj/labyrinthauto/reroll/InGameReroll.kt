@@ -1331,13 +1331,13 @@ bossQuestByArea = j.bossQuestByArea,
      */
     private suspend fun retreatFromFailPage(): Boolean {
         runCatching { AgentApi.pressEnsure() }
-        // ①「结束」（DialogQuestFailed 上那颗节点名叫 UIButton_UnitList，名字误导，实为 onClickEndButton）
-        val end = pressStepWait("^UIButton_UnitList$")
+        // ①「结束」（12.6.1 为 MultipleButton_1 → onClickLabyrinthEndButton；旧版为 UIButton_UnitList）
+        val end = pressStepWait("^(MultipleButton_1|UIButton_UnitList)$")
         if (end?.optBoolean("ok") != true) {
             AppState.addLog("[✗] 局内刷开局：失败页「结束」直调没成（${end?.optString("err") ?: "无响应"}）→ 按故障处理，停手")
             return false
         }
-        AppState.addLog("局内刷开局：点「结束」（直调 UIButton_UnitList）")
+        AppState.addLog("局内刷开局：点「结束」（直调 MultipleButton_1/UIButton_UnitList）")
 
         // ②「结束确认」窗：按钮集必须是三键齐全（集不对 = 这不是我们认识的窗 → 停手，不猜）
         val trio = waitDlgBtnSet(CONFIRM_3, 8_000L) ?: run {

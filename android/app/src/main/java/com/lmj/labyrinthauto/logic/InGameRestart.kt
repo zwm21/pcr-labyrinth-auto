@@ -383,7 +383,7 @@ object InGameRestart {
      * → 等 259。
      */
     private suspend fun retreatFromFailPageDirect(): Boolean {
-        val end = pressStepWait("^UIButton_UnitList$", "dialog")
+        val end = pressStepWait("^(MultipleButton_1|UIButton_UnitList)$", "dialog")
         if (end?.optBoolean("ok") != true) {
             AppState.addLog("撤退（游戏内）：失败页「结束」直调没成（${end?.optString("err") ?: "无响应"}）→ 回退")
             return false
